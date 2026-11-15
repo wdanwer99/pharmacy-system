@@ -1,0 +1,89 @@
+'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+const { Router, HttpError, readJson, sendJson, serveStatic, parseCookies } = require('./http');
+const auth = require('./api/auth');
+
+const PUBLIC_DIR = path.join(__dirname, '..', 'public');
+
+/** Build the request handler. `config` = { backupDir }. */
+function createApp({ db, config }) {
+  const router = new Router();
+  auth.register(router, { db });
+  const inventory = require('./api/inventory').register(router, { db });
+  require('./api/sales').register(router, { db });
+  require('./api/partners').register(router, { db, inventory });
+  require('./api/reports').register(router, { db, config });
+
+  return async function handle(req, res) {
+    const url = new URL(req.url, 'http://localhost');
+    const pathname = url.pathname;
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+
+    if (!pathname.startsWith('/api/')) {
+      if (req.method !== 'GET' && req.method !== 'HEAD') return sendJson(res, 405, { error: 'Method not allowed' });
+      if (!serveStatic(PUBLIC_DIR, pathname, res)) sendJson(res, 404, { error: 'غير موجود' });
+      return;
+    }
+
+    try {
+      const m = router.match(req.method, pathname);
+      if (!m) throw new HttpError(404, 'المسار غير موجود');
+      if (m.methodNotAllowed) throw new HttpError(405, 'Method not allowed');
+
+      // Writes must be JSON: blocks cross-site form posts (CSRF) on top of SameSite cookies.
+      if (req.method !== 'GET' && !String(req.headers['content-type'] || '').includes('application/json')) {
+        throw new HttpError(415, 'Content-Type must be application/json');
+      }
+
+      const token = parseCookies(req.headers.cookie).sid;
+      const user = auth.userFromToken(db, token);
+      const { access } = m.route;
+      if (access !== 'public' && !user) throw new HttpError(401, 'يرجى تسجيل الدخول');
+      if (access === 'admin' && user.role !== 'admin') throw new HttpError(403, 'هذه العملية متاحة للمدير فقط');
+
+      const body = req.method === 'GET' ? {} : await readJson(req);
+      const cookies = [];
+      const result = await m.route.handler({
+        req,
+        res,
+        user,
+        token,
+        params: m.params,
+        query: Object.fromEntries(url.searchParams),
+        body,
+        setCookie: (c) => cookies.push(c),
+      });
+
+      if (result && result.__download) {
+        let stat;
+        try {
+          stat = fs.statSync(result.__download);
+        } catch {
+          throw new HttpError(404, 'الملف غير موجود');
+        }
+        res.writeHead(200, {
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': stat.size,
+          'Content-Disposition': `attachment; filename="${result.name}"`,
+        });
+        fs.createReadStream(result.__download).pipe(res);
+        return;
+      }
+      sendJson(res, 200, result, cookies.length ? { 'Set-Cookie': cookies } : {});
+    } catch (err) {
+      if (err instanceof HttpError) {
+        sendJson(res, err.status, { error: err.message, details: err.details });
+      } else if (/UNIQUE constraint failed/.test(err?.message)) {
+        sendJson(res, 400, { error: 'القيمة مستخدمة مسبقاً (مكررة)' });
+      } else {
+        console.error(new Date().toISOString(), req.method, pathname, err);
+        sendJson(res, 500, { error: 'حدث خطأ غير متوقع في الخادم' });
+      }
+    }
+  };
+}
+
+module.exports = { createApp };

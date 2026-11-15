@@ -1,0 +1,385 @@
+'use strict';
+// Customers, prescriptions, suppliers and purchase orders.
+const { bad, notFound } = require('../http');
+const { transaction } = require('../db');
+const v = require('../validate');
+
+function register(router, { db, inventory }) {
+  // ---------------- Customers ----------------
+  const readCustomer = (b) => ({
+    name: v.text(b.name, 'اسم العميل', { required: true, max: 150 }),
+    phone: v.text(b.phone, 'الهاتف', { max: 30 }),
+    address: v.text(b.address, 'العنوان', { max: 300 }),
+    notes: v.text(b.notes, 'ملاحظات', { max: 1000 }),
+  });
+
+  router.get('/api/customers', 'user', ({ query }) => {
+    const p = {};
+    let where = '1=1';
+    if (query.q) {
+      where = '(c.name LIKE :q OR c.phone LIKE :q)';
+      p.q = `%${query.q}%`;
+    }
+    return db
+      .prepare(
+        `SELECT c.*,
+           (SELECT COUNT(*) FROM sales s WHERE s.customer_id = c.id AND s.status = 'completed') AS sales_count,
+           (SELECT COALESCE(SUM(s.total),0) FROM sales s WHERE s.customer_id = c.id AND s.status = 'completed') AS sales_total,
+           (SELECT COALESCE(SUM(s.total - s.paid),0) FROM sales s WHERE s.customer_id = c.id AND s.status = 'completed') AS balance
+         FROM customers c WHERE ${where} ORDER BY c.name LIMIT 1000`
+      )
+      .all(p);
+  });
+
+  router.get('/api/customers/:id', 'user', ({ params }) => {
+    const c = db.prepare('SELECT * FROM customers WHERE id = ?').get(Number(params.id));
+    if (!c) throw notFound('العميل غير موجود');
+    c.sales = db
+      .prepare(
+        `SELECT s.id, s.invoice_no, s.total, s.paid, s.status, s.payment_method, s.created_at
+         FROM sales s WHERE s.customer_id = ? ORDER BY s.id DESC LIMIT 200`
+      )
+      .all(c.id);
+    c.prescriptions = db
+      .prepare('SELECT * FROM prescriptions WHERE customer_id = ? ORDER BY id DESC LIMIT 200')
+      .all(c.id);
+    c.balance = v.round2(
+      c.sales.filter((s) => s.status === 'completed').reduce((a, s) => a + (s.total - s.paid), 0)
+    );
+    return c;
+  });
+
+  router.post('/api/customers', 'user', ({ body }) => {
+    const c = readCustomer(body);
+    const r = db.prepare('INSERT INTO customers (name, phone, address, notes) VALUES (:name,:phone,:address,:notes)').run(c);
+    return db.prepare('SELECT * FROM customers WHERE id = ?').get(r.lastInsertRowid);
+  });
+
+  router.put('/api/customers/:id', 'user', ({ params, body }) => {
+    const c = readCustomer(body);
+    c.id = Number(params.id);
+    const r = db.prepare('UPDATE customers SET name=:name, phone=:phone, address=:address, notes=:notes WHERE id=:id').run(c);
+    if (!r.changes) throw notFound('العميل غير موجود');
+    return db.prepare('SELECT * FROM customers WHERE id = ?').get(c.id);
+  });
+
+  router.del('/api/customers/:id', 'admin', ({ params }) => {
+    const id = Number(params.id);
+    if (db.prepare('SELECT 1 FROM sales WHERE customer_id = ? LIMIT 1').get(id) ||
+        db.prepare('SELECT 1 FROM prescriptions WHERE customer_id = ? LIMIT 1').get(id)) {
+      throw bad('لا يمكن حذف عميل لديه فواتير أو وصفات');
+    }
+    db.prepare('DELETE FROM customers WHERE id = ?').run(id);
+    return { ok: true };
+  });
+
+  // ---------------- Prescriptions ----------------
+  function loadPrescription(id) {
+    const rx = db
+      .prepare(
+        `SELECT p.*, c.name AS customer_name, c.phone AS customer_phone, u.full_name AS created_by_name,
+           s.invoice_no
+         FROM prescriptions p LEFT JOIN customers c ON c.id = p.customer_id
+         LEFT JOIN users u ON u.id = p.created_by LEFT JOIN sales s ON s.id = p.sale_id
+         WHERE p.id = ?`
+      )
+      .get(id);
+    if (!rx) return null;
+    rx.items = db
+      .prepare(
+        `SELECT pi.*, m.name, m.sell_price, m.barcode,
+           COALESCE((SELECT SUM(b.quantity) FROM batches b WHERE b.medicine_id = m.id AND b.expiry_date >= ?), 0) AS stock
+         FROM prescription_items pi JOIN medicines m ON m.id = pi.medicine_id WHERE pi.prescription_id = ? ORDER BY pi.id`
+      )
+      .all(v.today(), id);
+    return rx;
+  }
+
+  function readPrescription(b) {
+    const items = (Array.isArray(b.items) ? b.items : []).map((it) => ({
+      medicine_id: v.id(it.medicine_id, 'الدواء'),
+      quantity: v.int(it.quantity, 'الكمية', { required: true, min: 1 }),
+      dosage: v.text(it.dosage, 'الجرعة', { max: 200 }),
+    }));
+    if (!items.length || items.some((i) => !i.medicine_id)) throw bad('أضف دواءً واحداً على الأقل للوصفة');
+    const customer_id = v.id(b.customer_id, 'العميل');
+    const patient_name = v.text(b.patient_name, 'اسم المريض', { max: 150 });
+    if (!customer_id && !patient_name) throw bad('اختر عميلاً أو اكتب اسم المريض');
+    return {
+      rx: {
+        customer_id,
+        patient_name,
+        doctor_name: v.text(b.doctor_name, 'اسم الطبيب', { max: 150 }),
+        clinic: v.text(b.clinic, 'المستشفى/العيادة', { max: 150 }),
+        rx_date: v.date(b.rx_date, 'تاريخ الوصفة') || v.today(),
+        notes: v.text(b.notes, 'ملاحظات', { max: 1000 }),
+      },
+      items,
+    };
+  }
+
+  router.get('/api/prescriptions', 'user', ({ query }) => {
+    const where = ['1=1'];
+    const p = {};
+    if (query.status) {
+      where.push('p.status = :status');
+      p.status = query.status;
+    }
+    if (query.q) {
+      where.push('(c.name LIKE :q OR p.patient_name LIKE :q OR p.doctor_name LIKE :q OR c.phone LIKE :q)');
+      p.q = `%${query.q}%`;
+    }
+    return db
+      .prepare(
+        `SELECT p.*, c.name AS customer_name, s.invoice_no,
+           (SELECT COUNT(*) FROM prescription_items pi WHERE pi.prescription_id = p.id) AS item_count
+         FROM prescriptions p LEFT JOIN customers c ON c.id = p.customer_id LEFT JOIN sales s ON s.id = p.sale_id
+         WHERE ${where.join(' AND ')} ORDER BY p.id DESC LIMIT 1000`
+      )
+      .all(p);
+  });
+
+  router.get('/api/prescriptions/:id', 'user', ({ params }) => {
+    const rx = loadPrescription(Number(params.id));
+    if (!rx) throw notFound('الوصفة غير موجودة');
+    return rx;
+  });
+
+  const insertRxItems = (id, items) => {
+    const ins = db.prepare('INSERT INTO prescription_items (prescription_id, medicine_id, quantity, dosage) VALUES (?,?,?,?)');
+    for (const it of items) ins.run(id, it.medicine_id, it.quantity, it.dosage);
+  };
+
+  router.post('/api/prescriptions', 'user', ({ body, user }) => {
+    const { rx, items } = readPrescription(body);
+    return transaction(db, () => {
+      const r = db
+        .prepare(
+          `INSERT INTO prescriptions (customer_id, patient_name, doctor_name, clinic, rx_date, notes, created_by)
+           VALUES (:customer_id,:patient_name,:doctor_name,:clinic,:rx_date,:notes,:created_by)`
+        )
+        .run({ ...rx, created_by: user.id });
+      insertRxItems(r.lastInsertRowid, items);
+      return loadPrescription(Number(r.lastInsertRowid));
+    });
+  });
+
+  router.put('/api/prescriptions/:id', 'user', ({ params, body }) => {
+    const existing = db.prepare('SELECT * FROM prescriptions WHERE id = ?').get(Number(params.id));
+    if (!existing) throw notFound('الوصفة غير موجودة');
+    if (existing.status !== 'pending') throw bad('لا يمكن تعديل وصفة تم صرفها أو إلغاؤها');
+    const { rx, items } = readPrescription(body);
+    return transaction(db, () => {
+      db.prepare(
+        `UPDATE prescriptions SET customer_id=:customer_id, patient_name=:patient_name, doctor_name=:doctor_name,
+           clinic=:clinic, rx_date=:rx_date, notes=:notes WHERE id=:id`
+      ).run({ ...rx, id: existing.id });
+      db.prepare('DELETE FROM prescription_items WHERE prescription_id = ?').run(existing.id);
+      insertRxItems(existing.id, items);
+      return loadPrescription(existing.id);
+    });
+  });
+
+  router.post('/api/prescriptions/:id/cancel', 'user', ({ params }) => {
+    const r = db.prepare("UPDATE prescriptions SET status = 'cancelled' WHERE id = ? AND status = 'pending'").run(Number(params.id));
+    if (!r.changes) throw bad('لا يمكن إلغاء هذه الوصفة');
+    return loadPrescription(Number(params.id));
+  });
+
+  // ---------------- Suppliers ----------------
+  const readSupplier = (b) => ({
+    name: v.text(b.name, 'اسم المورد', { required: true, max: 150 }),
+    contact_person: v.text(b.contact_person, 'الشخص المسؤول', { max: 150 }),
+    phone: v.text(b.phone, 'الهاتف', { max: 30 }),
+    email: v.text(b.email, 'البريد', { max: 150 }),
+    address: v.text(b.address, 'العنوان', { max: 300 }),
+    notes: v.text(b.notes, 'ملاحظات', { max: 1000 }),
+  });
+
+  router.get('/api/suppliers', 'user', ({ query }) => {
+    const all = query.all === '1';
+    return db
+      .prepare(
+        `SELECT s.*,
+           (SELECT COUNT(*) FROM purchase_orders po WHERE po.supplier_id = s.id AND po.status != 'cancelled') AS orders_count,
+           (SELECT COALESCE(SUM(po.total),0) FROM purchase_orders po WHERE po.supplier_id = s.id AND po.status = 'received') AS received_total
+         FROM suppliers s ${all ? '' : 'WHERE s.active = 1'} ORDER BY s.name`
+      )
+      .all();
+  });
+
+  router.get('/api/suppliers/:id', 'user', ({ params }) => {
+    const s = db.prepare('SELECT * FROM suppliers WHERE id = ?').get(Number(params.id));
+    if (!s) throw notFound('المورد غير موجود');
+    s.orders = db.prepare('SELECT * FROM purchase_orders WHERE supplier_id = ? ORDER BY id DESC LIMIT 200').all(s.id);
+    return s;
+  });
+
+  router.post('/api/suppliers', 'user', ({ body }) => {
+    const s = readSupplier(body);
+    const r = db
+      .prepare('INSERT INTO suppliers (name, contact_person, phone, email, address, notes) VALUES (:name,:contact_person,:phone,:email,:address,:notes)')
+      .run(s);
+    return db.prepare('SELECT * FROM suppliers WHERE id = ?').get(r.lastInsertRowid);
+  });
+
+  router.put('/api/suppliers/:id', 'user', ({ params, body }) => {
+    const s = readSupplier(body);
+    s.id = Number(params.id);
+    s.active = body.active === undefined ? 1 : v.bool(body.active);
+    const r = db
+      .prepare('UPDATE suppliers SET name=:name, contact_person=:contact_person, phone=:phone, email=:email, address=:address, notes=:notes, active=:active WHERE id=:id')
+      .run(s);
+    if (!r.changes) throw notFound('المورد غير موجود');
+    return db.prepare('SELECT * FROM suppliers WHERE id = ?').get(s.id);
+  });
+
+  // ---------------- Purchase orders ----------------
+  function loadPO(id) {
+    const po = db
+      .prepare(
+        `SELECT po.*, s.name AS supplier_name, s.phone AS supplier_phone, u.full_name AS created_by_name,
+           r.full_name AS received_by_name
+         FROM purchase_orders po JOIN suppliers s ON s.id = po.supplier_id
+         LEFT JOIN users u ON u.id = po.created_by LEFT JOIN users r ON r.id = po.received_by
+         WHERE po.id = ?`
+      )
+      .get(id);
+    if (!po) return null;
+    po.items = db
+      .prepare(
+        `SELECT i.*, m.name, m.barcode, m.unit FROM purchase_order_items i JOIN medicines m ON m.id = i.medicine_id
+         WHERE i.purchase_order_id = ? ORDER BY i.id`
+      )
+      .all(id);
+    return po;
+  }
+
+  function readPOItems(b) {
+    const items = (Array.isArray(b.items) ? b.items : []).map((it) => ({
+      medicine_id: v.id(it.medicine_id, 'الدواء'),
+      quantity: v.int(it.quantity, 'الكمية', { required: true, min: 1 }),
+      cost_price: v.money(it.cost_price, 'سعر الشراء'),
+      batch_no: v.text(it.batch_no, 'رقم التشغيلة', { max: 64 }),
+      expiry_date: v.date(it.expiry_date, 'تاريخ الانتهاء'),
+    }));
+    if (!items.length || items.some((i) => !i.medicine_id)) throw bad('أضف صنفاً واحداً على الأقل');
+    return items;
+  }
+
+  function savePOItems(poId, items) {
+    db.prepare('DELETE FROM purchase_order_items WHERE purchase_order_id = ?').run(poId);
+    const ins = db.prepare(
+      'INSERT INTO purchase_order_items (purchase_order_id, medicine_id, quantity, cost_price, batch_no, expiry_date) VALUES (?,?,?,?,?,?)'
+    );
+    let total = 0;
+    for (const it of items) {
+      ins.run(poId, it.medicine_id, it.quantity, it.cost_price, it.batch_no, it.expiry_date);
+      total += it.quantity * it.cost_price;
+    }
+    db.prepare('UPDATE purchase_orders SET total = ? WHERE id = ?').run(v.round2(total), poId);
+  }
+
+  router.get('/api/purchase-orders', 'user', ({ query }) => {
+    const where = ['1=1'];
+    const p = {};
+    if (query.status) {
+      where.push('po.status = :status');
+      p.status = query.status;
+    }
+    if (query.supplier_id) {
+      where.push('po.supplier_id = :sid');
+      p.sid = Number(query.supplier_id);
+    }
+    return db
+      .prepare(
+        `SELECT po.*, s.name AS supplier_name,
+           (SELECT COUNT(*) FROM purchase_order_items i WHERE i.purchase_order_id = po.id) AS item_count
+         FROM purchase_orders po JOIN suppliers s ON s.id = po.supplier_id
+         WHERE ${where.join(' AND ')} ORDER BY po.id DESC LIMIT 1000`
+      )
+      .all(p);
+  });
+
+  router.get('/api/purchase-orders/:id', 'user', ({ params }) => {
+    const po = loadPO(Number(params.id));
+    if (!po) throw notFound('أمر الشراء غير موجود');
+    return po;
+  });
+
+  router.post('/api/purchase-orders', 'user', ({ body, user }) => {
+    const supplier_id = v.id(body.supplier_id, 'المورد');
+    if (!supplier_id || !db.prepare('SELECT 1 FROM suppliers WHERE id = ?').get(supplier_id)) throw bad('اختر المورد');
+    const items = readPOItems(body);
+    const status = body.status === 'ordered' ? 'ordered' : 'draft';
+    return transaction(db, () => {
+      const r = db
+        .prepare('INSERT INTO purchase_orders (supplier_id, status, order_date, notes, created_by) VALUES (?,?,?,?,?)')
+        .run(supplier_id, status, v.date(body.order_date, 'تاريخ الطلب') || v.today(),
+          v.text(body.notes, 'ملاحظات', { max: 1000 }), user.id);
+      savePOItems(Number(r.lastInsertRowid), items);
+      return loadPO(Number(r.lastInsertRowid));
+    });
+  });
+
+  router.put('/api/purchase-orders/:id', 'user', ({ params, body }) => {
+    const po = db.prepare('SELECT * FROM purchase_orders WHERE id = ?').get(Number(params.id));
+    if (!po) throw notFound('أمر الشراء غير موجود');
+    if (!['draft', 'ordered'].includes(po.status)) throw bad('لا يمكن تعديل أمر مستلم أو ملغي');
+    const supplier_id = v.id(body.supplier_id, 'المورد') || po.supplier_id;
+    const items = readPOItems(body);
+    const status = body.status === 'ordered' ? 'ordered' : body.status === 'draft' ? 'draft' : po.status;
+    return transaction(db, () => {
+      db.prepare('UPDATE purchase_orders SET supplier_id = ?, status = ?, order_date = ?, notes = ? WHERE id = ?').run(
+        supplier_id, status, v.date(body.order_date, 'تاريخ الطلب') || po.order_date,
+        v.text(body.notes, 'ملاحظات', { max: 1000 }), po.id);
+      savePOItems(po.id, items);
+      return loadPO(po.id);
+    });
+  });
+
+  router.post('/api/purchase-orders/:id/cancel', 'user', ({ params }) => {
+    const r = db
+      .prepare("UPDATE purchase_orders SET status = 'cancelled' WHERE id = ? AND status IN ('draft','ordered')")
+      .run(Number(params.id));
+    if (!r.changes) throw bad('لا يمكن إلغاء هذا الأمر');
+    return loadPO(Number(params.id));
+  });
+
+  // Receive goods: final quantities, prices, batch numbers and expiry dates become stock batches.
+  router.post('/api/purchase-orders/:id/receive', 'user', ({ params, body, user }) => {
+    const po = db.prepare('SELECT * FROM purchase_orders WHERE id = ?').get(Number(params.id));
+    if (!po) throw notFound('أمر الشراء غير موجود');
+    if (!['draft', 'ordered'].includes(po.status)) throw bad('هذا الأمر مستلم أو ملغي مسبقاً');
+    const items = readPOItems(body);
+    items.forEach((it, i) => {
+      if (!it.expiry_date) throw bad(`أدخل تاريخ الانتهاء للصنف رقم ${i + 1}`);
+    });
+    const updateSellPrice = body.update_cost_price !== false;
+    return transaction(db, () => {
+      savePOItems(po.id, items);
+      for (const it of items) {
+        inventory.addBatch({
+          medicine_id: it.medicine_id,
+          batch_no: it.batch_no,
+          expiry_date: it.expiry_date,
+          quantity: it.quantity,
+          cost_price: it.cost_price,
+          purchase_order_id: po.id,
+          user_id: user.id,
+          reason: `استلام أمر شراء رقم ${po.id}`,
+        });
+        if (updateSellPrice && it.cost_price > 0) {
+          db.prepare('UPDATE medicines SET cost_price = ? WHERE id = ?').run(it.cost_price, it.medicine_id);
+        }
+      }
+      db.prepare(
+        `UPDATE purchase_orders SET status = 'received', received_date = ?, received_by = ?, supplier_invoice_no = ?
+         WHERE id = ?`
+      ).run(v.today(), user.id, v.text(body.supplier_invoice_no, 'رقم فاتورة المورد', { max: 64 }), po.id);
+      return loadPO(po.id);
+    });
+  });
+}
+
+module.exports = { register };

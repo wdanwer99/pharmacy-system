@@ -1,0 +1,17 @@
+{
+  "name": "pharmacy-system",
+  "version": "1.0.0",
+  "description": "نظام إدارة صيدلية يعمل بدون إنترنت — Offline pharmacy management system (Arabic, SDG)",
+  "private": true,
+  "license": "UNLICENSED",
+  "main": "server/index.js",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning server/index.js",
+    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.js",
+    "backup": "node --disable-warning=ExperimentalWarning scripts/backup.js",
+    "restore": "node --disable-warning=ExperimentalWarning scripts/restore.js",
+    "reset-admin": "node --disable-warning=ExperimentalWarning scripts/reset-admin.js",
+    "demo-data": "node --disable-warning=ExperimentalWarning scripts/demo-data.js"
+  }
+}

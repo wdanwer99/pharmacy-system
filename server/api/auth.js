@@ -1,0 +1,140 @@
+'use strict';
+const { HttpError, bad, notFound } = require('../http');
+const { hashPassword, verifyPassword, newToken } = require('../security');
+const v = require('../validate');
+
+const SESSION_DAYS = 7;
+const ROLES = ['admin', 'pharmacist'];
+
+// Simple in-memory login throttling: 10 failed attempts per username per 15 minutes.
+const failures = new Map();
+function tooManyFailures(key) {
+  const now = Date.now();
+  const list = (failures.get(key) || []).filter((t) => now - t < 15 * 60 * 1000);
+  failures.set(key, list);
+  return list.length >= 10;
+}
+
+const publicUser = (u) =>
+  u && {
+    id: u.id,
+    username: u.username,
+    full_name: u.full_name,
+    role: u.role,
+    active: u.active,
+    must_change_password: u.must_change_password,
+    created_at: u.created_at,
+  };
+
+function register(router, { db }) {
+  router.post('/api/login', 'public', ({ body, setCookie }) => {
+    const username = v.text(body.username, 'اسم المستخدم', { required: true, max: 50 });
+    const password = String(body.password || '');
+    const key = username.toLowerCase();
+    if (tooManyFailures(key)) throw new HttpError(429, 'محاولات كثيرة خاطئة، حاول بعد 15 دقيقة');
+    const user = db.prepare('SELECT * FROM users WHERE username = ?').get(username);
+    if (!user || !user.active || !verifyPassword(password, user.password_hash)) {
+      failures.get(key).push(Date.now());
+      throw new HttpError(401, 'اسم المستخدم أو كلمة المرور غير صحيحة');
+    }
+    failures.delete(key);
+    const token = newToken();
+    const expires = Date.now() + SESSION_DAYS * 86400 * 1000;
+    db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(Date.now());
+    db.prepare('INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)').run(token, user.id, expires);
+    setCookie(`sid=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_DAYS * 86400}`);
+    return { user: publicUser(user) };
+  });
+
+  router.post('/api/logout', 'user', ({ token, setCookie }) => {
+    db.prepare('DELETE FROM sessions WHERE token = ?').run(token);
+    setCookie('sid=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');
+    return { ok: true };
+  });
+
+  router.get('/api/me', 'user', ({ user }) => ({ user: publicUser(user) }));
+
+  router.post('/api/me/password', 'user', ({ user, body }) => {
+    const current = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(user.id);
+    if (!verifyPassword(String(body.current_password || ''), current.password_hash)) {
+      throw bad('كلمة المرور الحالية غير صحيحة');
+    }
+    const pw = String(body.new_password || '');
+    if (pw.length < 6) throw bad('كلمة المرور الجديدة يجب أن تكون 6 أحرف على الأقل');
+    db.prepare('UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?').run(hashPassword(pw), user.id);
+    return { ok: true };
+  });
+
+  // ---- User management (admin only) ----
+  router.get('/api/users', 'admin', () =>
+    db.prepare('SELECT * FROM users ORDER BY id').all().map(publicUser)
+  );
+
+  router.post('/api/users', 'admin', ({ body }) => {
+    const username = v.text(body.username, 'اسم المستخدم', { required: true, max: 50 });
+    if (!/^[\w.\-]+$/.test(username)) throw bad('اسم المستخدم يجب أن يكون بالأحرف الإنجليزية أو الأرقام');
+    const full_name = v.text(body.full_name, 'الاسم الكامل', { required: true, max: 100 });
+    const role = ROLES.includes(body.role) ? body.role : 'pharmacist';
+    const pw = String(body.password || '');
+    if (pw.length < 6) throw bad('كلمة المرور يجب أن تكون 6 أحرف على الأقل');
+    if (db.prepare('SELECT 1 FROM users WHERE username = ?').get(username)) throw bad('اسم المستخدم مستخدم مسبقاً');
+    const r = db
+      .prepare('INSERT INTO users (username, full_name, password_hash, role, must_change_password) VALUES (?,?,?,?,1)')
+      .run(username, full_name, hashPassword(pw), role);
+    return publicUser(db.prepare('SELECT * FROM users WHERE id = ?').get(r.lastInsertRowid));
+  });
+
+  router.put('/api/users/:id', 'admin', ({ params, body, user }) => {
+    const target = db.prepare('SELECT * FROM users WHERE id = ?').get(Number(params.id));
+    if (!target) throw notFound('المستخدم غير موجود');
+    const full_name = v.text(body.full_name, 'الاسم الكامل', { required: true, max: 100 });
+    const role = ROLES.includes(body.role) ? body.role : target.role;
+    const active = body.active === undefined ? target.active : v.bool(body.active);
+    if (target.id === user.id && (role !== 'admin' || !active)) {
+      throw bad('لا يمكنك إلغاء صلاحية المدير أو تعطيل حسابك الحالي');
+    }
+    db.prepare('UPDATE users SET full_name = ?, role = ?, active = ? WHERE id = ?').run(full_name, role, active, target.id);
+    if (body.password) {
+      const pw = String(body.password);
+      if (pw.length < 6) throw bad('كلمة المرور يجب أن تكون 6 أحرف على الأقل');
+      db.prepare('UPDATE users SET password_hash = ?, must_change_password = 1 WHERE id = ?').run(hashPassword(pw), target.id);
+    }
+    if (!active) db.prepare('DELETE FROM sessions WHERE user_id = ?').run(target.id);
+    return publicUser(db.prepare('SELECT * FROM users WHERE id = ?').get(target.id));
+  });
+
+  // ---- Settings ----
+  router.get('/api/settings', 'user', () => {
+    const rows = db.prepare('SELECT key, value FROM settings').all();
+    return Object.fromEntries(rows.map((r) => [r.key, r.value]));
+  });
+
+  router.put('/api/settings', 'admin', ({ body }) => {
+    const allowed = ['pharmacy_name', 'pharmacy_address', 'pharmacy_phone', 'currency', 'receipt_footer',
+      'expiry_alert_days', 'receipt_width_mm', 'tax_number'];
+    const up = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
+    for (const k of allowed) {
+      if (body[k] === undefined) continue;
+      let val = v.text(body[k], k, { max: 300 }) ?? '';
+      if (k === 'expiry_alert_days') val = String(v.int(val || 90, 'أيام تنبيه الصلاحية', { min: 1 }));
+      if (k === 'receipt_width_mm') val = ['58', '80'].includes(val) ? val : '80';
+      up.run(k, val);
+    }
+    const rows = db.prepare('SELECT key, value FROM settings').all();
+    return Object.fromEntries(rows.map((r) => [r.key, r.value]));
+  });
+}
+
+/** Resolve the logged-in user from the session cookie. */
+function userFromToken(db, token) {
+  if (!token) return null;
+  const row = db
+    .prepare(
+      `SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id
+       WHERE s.token = ? AND s.expires_at > ? AND u.active = 1`
+    )
+    .get(token, Date.now());
+  return row || null;
+}
+
+module.exports = { register, userFromToken };
