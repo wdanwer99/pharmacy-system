@@ -47,9 +47,9 @@ function register(router, { db, config }) {
       .prepare(
         `SELECT s.id, s.invoice_no, s.total, s.status, s.created_at, u.full_name AS user_name, c.name AS customer_name
          FROM sales s JOIN users u ON u.id = s.user_id LEFT JOIN customers c ON c.id = s.customer_id
-         ORDER BY s.id DESC LIMIT 8`
+         WHERE (:all = 1 OR s.user_id = :uid) ORDER BY s.id DESC LIMIT 8`
       )
-      .all();
+      .all({ all: user.role === 'admin' ? 1 : 0, uid: user.id });
     const result = { today: { count: t.count, revenue: t.revenue }, counts, week, recent, expiry_alert_days: days };
     if (user.role === 'admin') result.today.profit = v.round2(t.profit);
     return result;

@@ -25,7 +25,8 @@ const lsSet = (k, v) => {
 };
 
 const subtotal = () => Math.round(cart.items.reduce((a, i) => a + i.quantity * i.unit_price, 0) * 100) / 100;
-const total = () => Math.max(0, Math.round((subtotal() - (Number(cart.discount) || 0)) * 100) / 100);
+const discountValue = () => (isAdmin() ? Number(cart.discount) || 0 : 0);
+const total = () => Math.max(0, Math.round((subtotal() - discountValue()) * 100) / 100);
 
 function addMedicine(m, qty = 1) {
   if (!(m.sell_price > 0)) {
@@ -132,8 +133,8 @@ export default async function pos(root) {
       <hr style="border:0;border-top:1px solid var(--border);margin:6px 0 10px">
       <div class="pos-lines"><span>عدد الأصناف</span><b>${cart.items.length}</b></div>
       <div class="pos-lines"><span>المجموع</span><b>${moneyH(subtotal())}</b></div>
-      <label class="field" style="margin:6px 0"><span>الخصم</span>
-        <input type="number" min="0" step="any" id="discount" value="${cart.discount || ''}" placeholder="0"></label>
+      ${isAdmin() ? html`<label class="field" style="margin:6px 0"><span>الخصم</span>
+        <input type="number" min="0" step="any" id="discount" value="${cart.discount || ''}" placeholder="0"></label>` : ''}
       <div class="muted" style="text-align:center">الإجمالي</div>
       <div class="pos-total">${money(t)}</div>
       <div class="pay-methods">
@@ -288,23 +289,26 @@ export default async function pos(root) {
   async function checkout(btn) {
     if (!cart.items.length || btn?.disabled) return;
     const t = total();
-    if ((Number(cart.discount) || 0) > subtotal()) return toast('الخصم أكبر من المجموع', 'error');
+    if (discountValue() > subtotal()) return toast('الخصم أكبر من المجموع', 'error');
     if (cart.payment_method === 'cash' && cart.paid !== '' && Number(cart.paid) < t) return toast('المبلغ المدفوع أقل من الإجمالي', 'error');
     if (cart.payment_method === 'credit' && !cart.customer) return toast('البيع الآجل يتطلب اختيار عميل', 'error');
     const needRx = cart.items.filter((i) => i.medicine.requires_prescription);
+    let rxConfirmed = false;
     if (needRx.length && !cart.prescription) {
       const ok = await confirmDialog(
         `الأصناف التالية تتطلب وصفة طبية:\n${needRx.map((i) => '• ' + i.medicine.name).join('\n')}\n\nهل تأكدت من وجود وصفة؟`,
         { okText: 'نعم، متابعة البيع' }
       );
       if (!ok) return;
+      rxConfirmed = true; // recorded on the invoice by the server
     }
     await busy(btn, async () => {
       const sale = await POST('/api/sales', {
         items: cart.items.map((i) => ({ medicine_id: i.medicine.id, quantity: i.quantity, unit_price: i.unit_price })),
         customer_id: cart.customer?.id,
         prescription_id: cart.prescription?.id,
-        discount: Number(cart.discount) || 0,
+        rx_confirmed: rxConfirmed,
+        discount: isAdmin() ? Number(cart.discount) || 0 : 0,
         payment_method: cart.payment_method,
         paid: cart.paid === '' ? (cart.payment_method === 'credit' ? 0 : t) : Number(cart.paid),
       });

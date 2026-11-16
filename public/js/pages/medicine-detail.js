@@ -11,9 +11,9 @@ export default async function medicineDetail(root, [id]) {
   async function render() {
     const m = await GET('/api/medicines/' + id);
     setHeader(m.name, html`
-      <button class="btn primary" id="add-stock">${icon('plus')} إضافة مخزون</button>
-      <button class="btn" id="edit">تعديل البيانات</button>
-      ${isAdmin() ? html`<button class="btn danger-outline" id="toggle">${m.active ? 'إيقاف الصنف' : 'تفعيل الصنف'}</button>` : ''}
+      ${isAdmin() ? html`<button class="btn primary" id="add-stock">${icon('plus')} إضافة مخزون</button>
+        <button class="btn" id="edit">تعديل البيانات</button>
+        <button class="btn danger-outline" id="toggle">${m.active ? 'إيقاف الصنف' : 'تفعيل الصنف'}</button>` : ''}
       <a class="btn" href="#/medicines">رجوع</a>`);
 
     root.innerHTML = html`
@@ -49,9 +49,9 @@ export default async function medicineDetail(root, [id]) {
                   <td class="num"><b>${num(b.quantity)}</b> <small class="muted">/ ${num(b.initial_quantity)}</small></td>
                   ${isAdmin() ? html`<td class="num">${num(b.cost_price)}</td>` : ''}
                   <td>${dateTime(b.received_at).slice(0, 10)}</td>
-                  <td class="btn-row"><button class="btn sm" data-adjust="${b.id}">تعديل الكمية</button>
-                    <button class="btn sm" data-batch="${b.id}">تعديل</button></td></tr>`)
-              : html`<tr><td colspan="6">${empty('لا يوجد مخزون — اضغط "إضافة مخزون"')}</td></tr>`}
+                  <td class="btn-row">${isAdmin() ? html`<button class="btn sm" data-adjust="${b.id}">تعديل الكمية</button>
+                    <button class="btn sm" data-batch="${b.id}">تعديل</button>` : ''}</td></tr>`)
+              : html`<tr><td colspan="6">${empty(isAdmin() ? 'لا يوجد مخزون — اضغط "إضافة مخزون"' : 'لا يوجد مخزون')}</td></tr>`}
             </tbody></table></div>
         </div>
       </div>
@@ -66,8 +66,8 @@ export default async function medicineDetail(root, [id]) {
             : html`<tr><td colspan="5">${empty('لا توجد حركات (المبيعات تظهر في الفواتير)')}</td></tr>`}</tbody></table></div>
       </div>`;
 
-    $('#add-stock').addEventListener('click', () => addStock(m));
-    $('#edit').addEventListener('click', () => openMedicineForm(m, render));
+    $('#add-stock')?.addEventListener('click', () => addStock(m));
+    $('#edit')?.addEventListener('click', () => openMedicineForm(m, render));
     $('#toggle')?.addEventListener('click', async () => {
       if (m.active) {
         if (!(await confirmDialog(`إيقاف "${m.name}"؟ لن يظهر في البحث ونقطة البيع، ويمكن تفعيله لاحقاً.`, { danger: true, okText: 'إيقاف' }))) return;

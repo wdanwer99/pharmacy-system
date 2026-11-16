@@ -5,6 +5,8 @@ const { Router, HttpError, readJson, sendJson, serveStatic, parseCookies } = req
 const auth = require('./api/auth');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
+// The only routes usable while `must_change_password` is set.
+const PASSWORD_CHANGE_ROUTES = new Set(['GET /api/me', 'POST /api/me/password', 'POST /api/logout', 'GET /api/settings']);
 
 /** Build the request handler. `config` = { backupDir }. */
 function createApp({ db, config }) {
@@ -43,6 +45,10 @@ function createApp({ db, config }) {
       const { access } = m.route;
       if (access !== 'public' && !user) throw new HttpError(401, 'يرجى تسجيل الدخول');
       if (access === 'admin' && user.role !== 'admin') throw new HttpError(403, 'هذه العملية متاحة للمدير فقط');
+      // A temporary password (first login / admin reset) only allows changing it — enforced here, not just in the UI.
+      if (user?.must_change_password && !PASSWORD_CHANGE_ROUTES.has(`${req.method} ${m.route.pattern}`)) {
+        throw new HttpError(403, 'يجب تغيير كلمة المرور أولاً');
+      }
 
       const body = req.method === 'GET' ? {} : await readJson(req);
       const cookies = [];

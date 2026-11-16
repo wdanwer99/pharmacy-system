@@ -1,9 +1,10 @@
 'use strict';
 const { HttpError, bad, notFound } = require('../http');
-const { hashPassword, verifyPassword, newToken } = require('../security');
+const { hashPassword, verifyPassword, newToken, hashToken } = require('../security');
 const v = require('../validate');
 
-const SESSION_DAYS = 7;
+// A session lasts one working day; staff log in again the next morning.
+const SESSION_HOURS = 12;
 const ROLES = ['admin', 'pharmacist'];
 
 // Simple in-memory login throttling: 10 failed attempts per username per 15 minutes.
@@ -39,29 +40,32 @@ function register(router, { db }) {
     }
     failures.delete(key);
     const token = newToken();
-    const expires = Date.now() + SESSION_DAYS * 86400 * 1000;
+    const expires = Date.now() + SESSION_HOURS * 3600 * 1000;
     db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(Date.now());
-    db.prepare('INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)').run(token, user.id, expires);
-    setCookie(`sid=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_DAYS * 86400}`);
+    db.prepare('INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)').run(hashToken(token), user.id, expires);
+    setCookie(`sid=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_HOURS * 3600}`);
     return { user: publicUser(user) };
   });
 
   router.post('/api/logout', 'user', ({ token, setCookie }) => {
-    db.prepare('DELETE FROM sessions WHERE token = ?').run(token);
+    db.prepare('DELETE FROM sessions WHERE token = ?').run(hashToken(token));
     setCookie('sid=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');
     return { ok: true };
   });
 
   router.get('/api/me', 'user', ({ user }) => ({ user: publicUser(user) }));
 
-  router.post('/api/me/password', 'user', ({ user, body }) => {
+  router.post('/api/me/password', 'user', ({ user, body, token }) => {
     const current = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(user.id);
     if (!verifyPassword(String(body.current_password || ''), current.password_hash)) {
       throw bad('كلمة المرور الحالية غير صحيحة');
     }
     const pw = String(body.new_password || '');
     if (pw.length < 6) throw bad('كلمة المرور الجديدة يجب أن تكون 6 أحرف على الأقل');
+    if (verifyPassword(pw, current.password_hash)) throw bad('كلمة المرور الجديدة يجب أن تختلف عن الحالية');
     db.prepare('UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?').run(hashPassword(pw), user.id);
+    // Log out every other device/browser that was using the old password.
+    db.prepare('DELETE FROM sessions WHERE user_id = ? AND token != ?').run(user.id, hashToken(token));
     return { ok: true };
   });
 
@@ -84,7 +88,7 @@ function register(router, { db }) {
     return publicUser(db.prepare('SELECT * FROM users WHERE id = ?').get(r.lastInsertRowid));
   });
 
-  router.put('/api/users/:id', 'admin', ({ params, body, user }) => {
+  router.put('/api/users/:id', 'admin', ({ params, body, user, token }) => {
     const target = db.prepare('SELECT * FROM users WHERE id = ?').get(Number(params.id));
     if (!target) throw notFound('المستخدم غير موجود');
     const full_name = v.text(body.full_name, 'الاسم الكامل', { required: true, max: 100 });
@@ -97,7 +101,10 @@ function register(router, { db }) {
     if (body.password) {
       const pw = String(body.password);
       if (pw.length < 6) throw bad('كلمة المرور يجب أن تكون 6 أحرف على الأقل');
-      db.prepare('UPDATE users SET password_hash = ?, must_change_password = 1 WHERE id = ?').run(hashPassword(pw), target.id);
+      // Resetting your own password here is a normal change; resetting someone else's forces them to pick a new one.
+      db.prepare('UPDATE users SET password_hash = ?, must_change_password = ? WHERE id = ?')
+        .run(hashPassword(pw), target.id === user.id ? 0 : 1, target.id);
+      db.prepare('DELETE FROM sessions WHERE user_id = ? AND token != ?').run(target.id, hashToken(token));
     }
     if (!active) db.prepare('DELETE FROM sessions WHERE user_id = ?').run(target.id);
     return publicUser(db.prepare('SELECT * FROM users WHERE id = ?').get(target.id));
@@ -133,7 +140,7 @@ function userFromToken(db, token) {
       `SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id
        WHERE s.token = ? AND s.expires_at > ? AND u.active = 1`
     )
-    .get(token, Date.now());
+    .get(hashToken(token), Date.now());
   return row || null;
 }
 

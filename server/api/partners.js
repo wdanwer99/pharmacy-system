@@ -1,8 +1,9 @@
 'use strict';
 // Customers, prescriptions, suppliers and purchase orders.
-const { bad, notFound } = require('../http');
+const { bad, notFound, HttpError } = require('../http');
 const { transaction } = require('../db');
 const v = require('../validate');
+const { isAdmin, hideCosts } = require('../security');
 
 function register(router, { db, inventory }) {
   // ---------------- Customers ----------------
@@ -196,9 +197,9 @@ function register(router, { db, inventory }) {
     notes: v.text(b.notes, 'ملاحظات', { max: 1000 }),
   });
 
-  router.get('/api/suppliers', 'user', ({ query }) => {
+  router.get('/api/suppliers', 'user', ({ query, user }) => {
     const all = query.all === '1';
-    return db
+    const rows = db
       .prepare(
         `SELECT s.*,
            (SELECT COUNT(*) FROM purchase_orders po WHERE po.supplier_id = s.id AND po.status != 'cancelled') AS orders_count,
@@ -206,16 +207,19 @@ function register(router, { db, inventory }) {
          FROM suppliers s ${all ? '' : 'WHERE s.active = 1'} ORDER BY s.name`
       )
       .all();
+    if (!isAdmin(user)) rows.forEach((r) => delete r.received_total);
+    return rows;
   });
 
-  router.get('/api/suppliers/:id', 'user', ({ params }) => {
+  router.get('/api/suppliers/:id', 'user', ({ params, user }) => {
     const s = db.prepare('SELECT * FROM suppliers WHERE id = ?').get(Number(params.id));
     if (!s) throw notFound('المورد غير موجود');
     s.orders = db.prepare('SELECT * FROM purchase_orders WHERE supplier_id = ? ORDER BY id DESC LIMIT 200').all(s.id);
+    if (!isAdmin(user)) s.orders.forEach((o) => delete o.total);
     return s;
   });
 
-  router.post('/api/suppliers', 'user', ({ body }) => {
+  router.post('/api/suppliers', 'admin', ({ body }) => {
     const s = readSupplier(body);
     const r = db
       .prepare('INSERT INTO suppliers (name, contact_person, phone, email, address, notes) VALUES (:name,:contact_person,:phone,:email,:address,:notes)')
@@ -223,7 +227,7 @@ function register(router, { db, inventory }) {
     return db.prepare('SELECT * FROM suppliers WHERE id = ?').get(r.lastInsertRowid);
   });
 
-  router.put('/api/suppliers/:id', 'user', ({ params, body }) => {
+  router.put('/api/suppliers/:id', 'admin', ({ params, body }) => {
     const s = readSupplier(body);
     s.id = Number(params.id);
     s.active = body.active === undefined ? 1 : v.bool(body.active);
@@ -255,6 +259,15 @@ function register(router, { db, inventory }) {
     return po;
   }
 
+  // Purchase prices and order totals are for admins only.
+  function poFor(user, po) {
+    if (po && !isAdmin(user)) {
+      delete po.total;
+      hideCosts(user, po.items);
+    }
+    return po;
+  }
+
   function readPOItems(b) {
     const items = (Array.isArray(b.items) ? b.items : []).map((it) => ({
       medicine_id: v.id(it.medicine_id, 'الدواء'),
@@ -280,7 +293,7 @@ function register(router, { db, inventory }) {
     db.prepare('UPDATE purchase_orders SET total = ? WHERE id = ?').run(v.round2(total), poId);
   }
 
-  router.get('/api/purchase-orders', 'user', ({ query }) => {
+  router.get('/api/purchase-orders', 'user', ({ query, user }) => {
     const where = ['1=1'];
     const p = {};
     if (query.status) {
@@ -291,7 +304,7 @@ function register(router, { db, inventory }) {
       where.push('po.supplier_id = :sid');
       p.sid = Number(query.supplier_id);
     }
-    return db
+    const rows = db
       .prepare(
         `SELECT po.*, s.name AS supplier_name,
            (SELECT COUNT(*) FROM purchase_order_items i WHERE i.purchase_order_id = po.id) AS item_count
@@ -299,15 +312,17 @@ function register(router, { db, inventory }) {
          WHERE ${where.join(' AND ')} ORDER BY po.id DESC LIMIT 1000`
       )
       .all(p);
+    if (!isAdmin(user)) rows.forEach((r) => delete r.total);
+    return rows;
   });
 
-  router.get('/api/purchase-orders/:id', 'user', ({ params }) => {
+  router.get('/api/purchase-orders/:id', 'user', ({ params, user }) => {
     const po = loadPO(Number(params.id));
     if (!po) throw notFound('أمر الشراء غير موجود');
-    return po;
+    return poFor(user, po);
   });
 
-  router.post('/api/purchase-orders', 'user', ({ body, user }) => {
+  router.post('/api/purchase-orders', 'admin', ({ body, user }) => {
     const supplier_id = v.id(body.supplier_id, 'المورد');
     if (!supplier_id || !db.prepare('SELECT 1 FROM suppliers WHERE id = ?').get(supplier_id)) throw bad('اختر المورد');
     const items = readPOItems(body);
@@ -322,7 +337,7 @@ function register(router, { db, inventory }) {
     });
   });
 
-  router.put('/api/purchase-orders/:id', 'user', ({ params, body }) => {
+  router.put('/api/purchase-orders/:id', 'admin', ({ params, body }) => {
     const po = db.prepare('SELECT * FROM purchase_orders WHERE id = ?').get(Number(params.id));
     if (!po) throw notFound('أمر الشراء غير موجود');
     if (!['draft', 'ordered'].includes(po.status)) throw bad('لا يمكن تعديل أمر مستلم أو ملغي');
@@ -338,7 +353,7 @@ function register(router, { db, inventory }) {
     });
   });
 
-  router.post('/api/purchase-orders/:id/cancel', 'user', ({ params }) => {
+  router.post('/api/purchase-orders/:id/cancel', 'admin', ({ params }) => {
     const r = db
       .prepare("UPDATE purchase_orders SET status = 'cancelled' WHERE id = ? AND status IN ('draft','ordered')")
       .run(Number(params.id));
@@ -347,6 +362,8 @@ function register(router, { db, inventory }) {
   });
 
   // Receive goods: final quantities, prices, batch numbers and expiry dates become stock batches.
+  // Any user may receive, but only an admin may change what was ordered: for other users the purchase
+  // prices come from the order, and they cannot add medicines or receive more than the ordered quantity.
   router.post('/api/purchase-orders/:id/receive', 'user', ({ params, body, user }) => {
     const po = db.prepare('SELECT * FROM purchase_orders WHERE id = ?').get(Number(params.id));
     if (!po) throw notFound('أمر الشراء غير موجود');
@@ -355,6 +372,23 @@ function register(router, { db, inventory }) {
     items.forEach((it, i) => {
       if (!it.expiry_date) throw bad(`أدخل تاريخ الانتهاء للصنف رقم ${i + 1}`);
     });
+    if (!isAdmin(user)) {
+      const ordered = new Map();
+      for (const o of db.prepare('SELECT * FROM purchase_order_items WHERE purchase_order_id = ?').all(po.id)) {
+        const prev = ordered.get(o.medicine_id);
+        ordered.set(o.medicine_id, { quantity: (prev?.quantity || 0) + o.quantity, cost_price: o.cost_price });
+      }
+      const received = new Map();
+      for (const it of items) {
+        const o = ordered.get(it.medicine_id);
+        if (!o) throw new HttpError(403, 'لا يمكن استلام صنف غير موجود في أمر الشراء — راجع المدير');
+        it.cost_price = o.cost_price;
+        received.set(it.medicine_id, (received.get(it.medicine_id) || 0) + it.quantity);
+        if (received.get(it.medicine_id) > o.quantity) {
+          throw new HttpError(403, `الكمية المستلمة أكبر من المطلوبة (${o.quantity}) — راجع المدير`);
+        }
+      }
+    }
     const updateSellPrice = body.update_cost_price !== false;
     return transaction(db, () => {
       savePOItems(po.id, items);
@@ -377,7 +411,7 @@ function register(router, { db, inventory }) {
         `UPDATE purchase_orders SET status = 'received', received_date = ?, received_by = ?, supplier_invoice_no = ?
          WHERE id = ?`
       ).run(v.today(), user.id, v.text(body.supplier_invoice_no, 'رقم فاتورة المورد', { max: 64 }), po.id);
-      return loadPO(po.id);
+      return poFor(user, loadPO(po.id));
     });
   });
 }

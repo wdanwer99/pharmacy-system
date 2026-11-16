@@ -150,8 +150,8 @@ function importDialog(onDone) {
 
 export default async function medicines(root) {
   setHeader('الأدوية والمخزون', html`
-    <button class="btn primary" id="add">${icon('plus')} إضافة دواء</button>
-    ${isAdmin() ? html`<button class="btn" id="import">استيراد من Excel</button>` : ''}
+    ${isAdmin() ? html`<button class="btn primary" id="add">${icon('plus')} إضافة دواء</button>
+      <button class="btn" id="import">استيراد من Excel</button>` : ''}
     <button class="btn" id="export">${icon('download')} تصدير</button>`);
 
   const params = new URLSearchParams(location.hash.split('?')[1] || '');
@@ -194,11 +194,11 @@ export default async function medicines(root) {
             <td class="num"><span class="badge ${m.stock <= 0 ? 'danger' : m.stock <= m.min_stock ? 'warn' : 'ok'}">${num(m.stock)}</span>
               ${m.expired_stock > 0 ? html`<div><small class="text-danger">منتهي: ${num(m.expired_stock)}</small></div>` : ''}</td>
             <td>${expiryBadge(m.nearest_expiry)}</td>
-            <td><button class="btn sm" data-edit="${m.id}">تعديل</button></td>
+            <td>${isAdmin() ? html`<button class="btn sm" data-edit="${m.id}">تعديل</button>` : ''}</td>
           </tr>`
           )
           .join('')
-      : html`<tr><td colspan="7">${empty(q ? 'لا توجد نتائج' : 'لا توجد أدوية بعد — اضغط "إضافة دواء" أو استورد من Excel')}</td></tr>`;
+      : html`<tr><td colspan="7">${empty(q ? 'لا توجد نتائج' : isAdmin() ? 'لا توجد أدوية بعد — اضغط "إضافة دواء" أو استورد من Excel' : 'لا توجد أدوية بعد')}</td></tr>`;
   }
   const $$filters = () =>
     root.querySelectorAll('#filters button').forEach((b) => b.classList.toggle('active', b.dataset.f === filter));
@@ -230,7 +230,7 @@ export default async function medicines(root) {
     const tr = e.target.closest('tr[data-id]');
     if (tr) location.hash = '#/medicines/' + tr.dataset.id;
   });
-  $('#add').addEventListener('click', () => openMedicineForm(null, (m) => (location.hash = '#/medicines/' + m.id)));
+  $('#add')?.addEventListener('click', () => openMedicineForm(null, (m) => (location.hash = '#/medicines/' + m.id)));
   $('#import')?.addEventListener('click', () => importDialog(load));
   $('#export').addEventListener('click', () =>
     downloadCsv(`الأدوية-${today()}.csv`,

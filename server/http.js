@@ -26,7 +26,7 @@ class Router {
     const re = new RegExp(
       '^' + pattern.replace(/:([a-zA-Z_]+)/g, (_, k) => (keys.push(k), '([^/]+)')) + '/?$'
     );
-    this.routes.push({ method, re, keys, access, handler });
+    this.routes.push({ method, pattern, re, keys, access, handler });
   }
   get(p, a, h) { this.add('GET', p, a, h); }
   post(p, a, h) { this.add('POST', p, a, h); }
@@ -41,7 +41,11 @@ class Router {
       pathMatched = true;
       if (r.method !== method) continue;
       const params = {};
-      r.keys.forEach((k, i) => (params[k] = decodeURIComponent(m[i + 1])));
+      try {
+        r.keys.forEach((k, i) => (params[k] = decodeURIComponent(m[i + 1])));
+      } catch {
+        throw bad('الرابط غير صحيح');
+      }
       return { route: r, params };
     }
     return pathMatched ? { methodNotAllowed: true } : null;
@@ -61,11 +65,15 @@ function readJson(req, limit = 2 * 1024 * 1024) {
     });
     req.on('end', () => {
       if (!chunks.length) return resolve({});
+      let data;
       try {
-        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
       } catch {
-        reject(bad('صيغة البيانات غير صحيحة'));
+        return reject(bad('صيغة البيانات غير صحيحة'));
       }
+      // Handlers read fields off the body, so it must be a JSON object.
+      if (data === null || typeof data !== 'object' || Array.isArray(data)) return reject(bad('صيغة البيانات غير صحيحة'));
+      resolve(data);
     });
     req.on('error', reject);
   });

@@ -50,6 +50,8 @@ function register(router, { db }) {
       if (rx.status !== 'pending') throw bad('هذه الوصفة تم صرفها أو إلغاؤها مسبقاً');
     }
     const today = v.today();
+    const admin = user.role === 'admin';
+    const rxOnly = [];
 
     return transaction(db, () => {
       // Merge duplicate lines of the same medicine.
@@ -77,10 +79,12 @@ function register(router, { db }) {
         const med = db.prepare('SELECT * FROM medicines WHERE id = ?').get(it.medicine_id);
         if (!med || !med.active) throw bad('أحد الأصناف غير موجود أو موقوف');
         if (!(med.sell_price > 0)) throw bad(`لم يُحدد سعر بيع لـ "${med.name}" — حدده من صفحة الأدوية أولاً`);
+        // Only an admin may sell at a price other than the list price.
         const unit_price =
-          it.unit_price === undefined || it.unit_price === null || it.unit_price === ''
+          !admin || it.unit_price === undefined || it.unit_price === null || it.unit_price === ''
             ? med.sell_price
             : v.money(it.unit_price, `سعر ${med.name}`);
+        if (med.requires_prescription) rxOnly.push(med.name);
         // First-expiry-first-out: consume the batches that expire soonest.
         let need = it.quantity;
         const used = [];
@@ -103,7 +107,14 @@ function register(router, { db }) {
       }
       subtotal = v.round2(subtotal);
       const discount = v.money(body.discount, 'الخصم');
+      if (discount > 0 && !admin) throw new HttpError(403, 'الخصم متاح للمدير فقط');
       if (discount > subtotal) throw bad('الخصم أكبر من قيمة الفاتورة');
+      // Prescription-only medicines need a recorded prescription, or an explicit confirmation that is kept on the invoice.
+      let notes = v.text(body.notes, 'ملاحظات', { max: 300 });
+      if (rxOnly.length && !prescription_id) {
+        if (body.rx_confirmed !== true) throw bad(`يتطلب وصفة طبية: ${rxOnly.join('، ')}`);
+        notes = [notes, 'صُرفت أدوية بوصفة دون وصفة مسجلة — بتأكيد البائع'].filter(Boolean).join(' | ');
+      }
       const total = v.round2(subtotal - discount);
       let paid = body.paid === '' || body.paid == null ? total : v.money(body.paid, 'المبلغ المدفوع');
       if (payment_method !== 'credit' && paid < total) throw bad('المبلغ المدفوع أقل من الإجمالي');
@@ -119,7 +130,7 @@ function register(router, { db }) {
            VALUES (?,?,?,?,?,?,?,?,?,?,?)`
         )
         .run(customer_id, prescription_id, user.id, subtotal, discount, total, v.round2(cost_total), paid,
-          change_due, payment_method, v.text(body.notes, 'ملاحظات', { max: 300 }));
+          change_due, payment_method, notes);
       const saleId = Number(r.lastInsertRowid);
       db.prepare('UPDATE sales SET invoice_no = ? WHERE id = ?').run(String(saleId).padStart(6, '0'), saleId);
 
@@ -159,7 +170,7 @@ function register(router, { db }) {
       p.cid = Number(query.customer_id);
     }
     // Pharmacists only see their own sales list; admins see all.
-    if (user.role !== 'admin' && query.mine !== '0') {
+    if (user.role !== 'admin') {
       where.push('s.user_id = :uid');
       p.uid = user.id;
     }

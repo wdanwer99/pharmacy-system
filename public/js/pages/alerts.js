@@ -1,5 +1,5 @@
 // Expiry and low-stock alerts.
-import { GET, html, $, num, expiryBadge, empty, downloadCsv, today } from '../core.js';
+import { GET, html, $, num, expiryBadge, empty, downloadCsv, today, isAdmin } from '../core.js';
 import { setHeader } from '../main.js';
 import { icon } from '../icons.js';
 
@@ -21,7 +21,7 @@ export default async function alerts(root) {
     <div class="stack">
       <div class="card">
         <header><h3 class="text-danger">منتهية الصلاحية (${d.expired.length})</h3>
-          <small class="muted">يجب سحبها من الرفوف — افتح الدواء واختر "تعديل الكمية" ← إتلاف</small></header>
+          <small class="muted">${isAdmin() ? 'يجب سحبها من الرفوف — افتح الدواء واختر "تعديل الكمية" ← إتلاف' : 'يجب سحبها من الرفوف وإبلاغ المدير لتسجيل الإتلاف'}</small></header>
         ${batchTable(d.expired, false)}
       </div>
       <div class="card">
@@ -30,7 +30,7 @@ export default async function alerts(root) {
         ${batchTable(d.expiring, true)}
       </div>
       <div class="card">
-        <header><h3>مخزون منخفض أو نافد (${d.low_stock.length})</h3><a href="#/purchases/new">إنشاء أمر شراء</a></header>
+        <header><h3>مخزون منخفض أو نافد (${d.low_stock.length})</h3>${isAdmin() ? html`<a href="#/purchases/new">إنشاء أمر شراء</a>` : ''}</header>
         <div class="table-wrap"><table class="tbl">
           <thead><tr><th>الدواء</th><th>الباركود</th><th class="num">المخزون</th><th class="num">الحد الأدنى</th></tr></thead>
           <tbody>${d.low_stock.length

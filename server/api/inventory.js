@@ -2,6 +2,7 @@
 const { bad, notFound } = require('../http');
 const { transaction } = require('../db');
 const v = require('../validate');
+const { hideCosts } = require('../security');
 
 // Stock columns: sellable stock excludes expired batches.
 const STOCK_SELECT = `
@@ -51,7 +52,7 @@ function register(router, { db }) {
     return r.lastInsertRowid;
   }
 
-  router.get('/api/medicines', 'user', ({ query }) => {
+  router.get('/api/medicines', 'user', ({ query, user }) => {
     const where = ['1=1'];
     const p = { today: v.today() };
     if (query.q) {
@@ -69,9 +70,9 @@ function register(router, { db }) {
     if (query.filter === 'out') sql += ' WHERE stock <= 0';
     if (query.filter === 'no_price') sql += ' WHERE sell_price <= 0';
     sql += ' ORDER BY name COLLATE NOCASE';
-    const limit = Math.min(Number(query.limit) || 1000, 5000);
+    const limit = Math.min(Math.max(Math.floor(Number(query.limit)) || 1000, 1), 5000);
     sql += ` LIMIT ${limit}`;
-    return db.prepare(sql).all(p);
+    return hideCosts(user, db.prepare(sql).all(p));
   });
 
   router.get('/api/medicines/meta', 'user', () => ({
@@ -81,15 +82,15 @@ function register(router, { db }) {
     manufacturers: db.prepare("SELECT DISTINCT manufacturer AS v FROM medicines WHERE manufacturer IS NOT NULL ORDER BY 1").all().map((r) => r.v),
   }));
 
-  router.get('/api/medicines/barcode/:code', 'user', ({ params }) => {
+  router.get('/api/medicines/barcode/:code', 'user', ({ params, user }) => {
     const row = db
       .prepare(`SELECT ${STOCK_SELECT} FROM medicines m WHERE m.barcode = :code AND m.active = 1`)
       .get({ code: params.code, today: v.today() });
     if (!row) throw notFound('لا يوجد دواء بهذا الباركود');
-    return row;
+    return hideCosts(user, row);
   });
 
-  router.get('/api/medicines/:id', 'user', ({ params }) => {
+  router.get('/api/medicines/:id', 'user', ({ params, user }) => {
     const med = getMedicine(Number(params.id));
     if (!med) throw notFound('الدواء غير موجود');
     med.batches = db
@@ -109,10 +110,11 @@ function register(router, { db }) {
            WHERE si.medicine_id = ? AND s.status = 'completed' AND s.created_at >= ?`
         )
         .get(med.id, v.today(-30)).n;
-    return med;
+    hideCosts(user, med.batches);
+    return hideCosts(user, med);
   });
 
-  router.post('/api/medicines', 'user', ({ body, user }) => {
+  router.post('/api/medicines', 'admin', ({ body, user }) => {
     const m = readMedicine(body);
     checkBarcode(m.barcode);
     return transaction(db, () => {
@@ -141,7 +143,7 @@ function register(router, { db }) {
     });
   });
 
-  router.put('/api/medicines/:id', 'user', ({ params, body }) => {
+  router.put('/api/medicines/:id', 'admin', ({ params, body }) => {
     const existing = db.prepare('SELECT * FROM medicines WHERE id = ?').get(Number(params.id));
     if (!existing) throw notFound('الدواء غير موجود');
     const m = readMedicine(body, existing);
@@ -171,8 +173,8 @@ function register(router, { db }) {
     return { ok: true, deleted: true };
   });
 
-  // Receive stock manually (outside a purchase order).
-  router.post('/api/medicines/:id/batches', 'user', ({ params, body, user }) => {
+  // Receive stock manually (outside a purchase order). Admin only: other users add stock by receiving a purchase order.
+  router.post('/api/medicines/:id/batches', 'admin', ({ params, body, user }) => {
     const med = db.prepare('SELECT * FROM medicines WHERE id = ?').get(Number(params.id));
     if (!med) throw notFound('الدواء غير موجود');
     const quantity = v.int(body.quantity, 'الكمية', { required: true, min: 1 });
@@ -193,7 +195,7 @@ function register(router, { db }) {
   });
 
   // Adjust a batch: damage, expiry disposal, stock count corrections.
-  router.post('/api/batches/:id/adjust', 'user', ({ params, body, user }) => {
+  router.post('/api/batches/:id/adjust', 'admin', ({ params, body, user }) => {
     const batch = db.prepare('SELECT * FROM batches WHERE id = ?').get(Number(params.id));
     if (!batch) throw notFound('التشغيلة غير موجودة');
     const change = Number(body.quantity_change);
@@ -209,14 +211,20 @@ function register(router, { db }) {
     return getMedicine(batch.medicine_id);
   });
 
-  router.put('/api/batches/:id', 'user', ({ params, body }) => {
+  // Changing an expiry date decides whether stock can be sold, so it is admin-only and always logged.
+  router.put('/api/batches/:id', 'admin', ({ params, body, user }) => {
     const batch = db.prepare('SELECT * FROM batches WHERE id = ?').get(Number(params.id));
     if (!batch) throw notFound('التشغيلة غير موجودة');
-    db.prepare('UPDATE batches SET batch_no = ?, expiry_date = ? WHERE id = ?').run(
-      v.text(body.batch_no, 'رقم التشغيلة', { max: 64 }),
-      v.date(body.expiry_date, 'تاريخ الانتهاء', { required: true }),
-      batch.id
-    );
+    const batch_no = v.text(body.batch_no, 'رقم التشغيلة', { max: 64 });
+    const expiry_date = v.date(body.expiry_date, 'تاريخ الانتهاء', { required: true });
+    transaction(db, () => {
+      db.prepare('UPDATE batches SET batch_no = ?, expiry_date = ? WHERE id = ?').run(batch_no, expiry_date, batch.id);
+      if (expiry_date !== batch.expiry_date) {
+        db.prepare(
+          'INSERT INTO stock_adjustments (batch_id, medicine_id, quantity_change, reason, user_id) VALUES (?,?,0,?,?)'
+        ).run(batch.id, batch.medicine_id, `تعديل تاريخ الانتهاء من ${batch.expiry_date} إلى ${expiry_date}`, user.id);
+      }
+    });
     return getMedicine(batch.medicine_id);
   });
 
@@ -293,7 +301,7 @@ function register(router, { db }) {
   });
 
   // Alerts used by the dashboard and the alerts page.
-  router.get('/api/alerts', 'user', () => {
+  router.get('/api/alerts', 'user', ({ user }) => {
     const days = Number(db.prepare("SELECT value FROM settings WHERE key = 'expiry_alert_days'").get()?.value) || 90;
     const today = v.today();
     const limit = v.today(days);
@@ -316,7 +324,7 @@ function register(router, { db }) {
          WHERE stock <= min_stock AND (min_stock > 0 OR stock <= 0) ORDER BY stock, name`
       )
       .all({ today });
-    return { days, expired, expiring, low_stock };
+    return { days, expired: hideCosts(user, expired), expiring: hideCosts(user, expiring), low_stock: hideCosts(user, low_stock) };
   });
 
   return { addBatch };

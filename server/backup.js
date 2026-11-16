@@ -2,6 +2,7 @@
 // Database backups: a consistent copy of the SQLite file via `VACUUM INTO`.
 const fs = require('node:fs');
 const path = require('node:path');
+const { DatabaseSync } = require('node:sqlite');
 
 const NAME_RE = /^pharmacy-\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}(-[a-z]+)?\.db$/;
 
@@ -16,6 +17,13 @@ function createBackup(db, dir, tag = '') {
   let file = path.join(dir, `pharmacy-${stamp()}${tag ? '-' + tag : ''}.db`);
   if (fs.existsSync(file)) fs.unlinkSync(file);
   db.exec(`VACUUM INTO '${file.replace(/'/g, "''")}'`);
+  // Backups travel on USB drives: they must not carry login sessions.
+  const copy = new DatabaseSync(file);
+  try {
+    copy.exec('PRAGMA journal_mode = DELETE; PRAGMA secure_delete = ON; DELETE FROM sessions; VACUUM;');
+  } finally {
+    copy.close();
+  }
   return path.basename(file);
 }
 

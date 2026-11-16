@@ -194,6 +194,11 @@ function openDatabase(file) {
   if (file !== ':memory:') db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;');
   db.exec(SCHEMA);
 
+  // v1: session tokens are stored hashed. Older rows hold usable plain tokens, so drop them (users log in again).
+  if (db.prepare('PRAGMA user_version').get().user_version < 1) {
+    db.exec('DELETE FROM sessions; PRAGMA user_version = 1;');
+  }
+
   const insertSetting = db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');
   for (const [k, v] of Object.entries(DEFAULT_SETTINGS)) insertSetting.run(k, v);
 

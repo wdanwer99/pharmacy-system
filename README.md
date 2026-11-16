@@ -21,6 +21,8 @@
 
 ## التثبيت (مرة واحدة)
 
+> 📘 **الدليل الكامل خطوة بخطوة** (تثبيت جديد، نقل البيانات لكمبيوتر جديد، إضافة أجهزة على الشبكة، حل المشاكل): [INSTALL.md](INSTALL.md) — *Full installation guide (Arabic + English).*
+
 1. ثبّت **Node.js** الإصدار LTS (22.13 أو أحدث، يُفضّل 24) من [nodejs.org](https://nodejs.org). نزّل ملف التثبيت على أي جهاز به إنترنت، ثم انقله بفلاش إلى كمبيوتر الصيدلية وثبّته بالضغط على Next حتى النهاية.
 2. انسخ مجلد النظام كاملاً إلى كمبيوتر الصيدلية، مثلاً إلى `C:\pharmacy-system`.
    - من GitHub: زر **Code ← Download ZIP** ثم فك الضغط.
@@ -84,7 +86,7 @@ npm run restore -- backups\pharmacy-2026-11-15_09-00-00-auto.db
 ```
 يحتفظ الأمر بنسخة من البيانات الحالية قبل الاستبدال. ثم شغّل النظام من جديد.
 
-**نسيت كلمة مرور المدير؟** `npm run reset-admin` يعيدها إلى `admin123`.
+**نسيت كلمة مرور المدير؟** `npm run reset-admin` يُنشئ كلمة مرور مؤقتة عشوائية ويعرضها في النافذة (يجب تغييرها عند أول دخول).
 
 **النقل إلى كمبيوتر جديد:** انسخ مجلد النظام كاملاً (بما فيه مجلد `data`) وثبّت Node.js على الجهاز الجديد.
 
@@ -96,7 +98,7 @@ npm run restore -- backups\pharmacy-2026-11-15_09-00-00-auto.db
 | المتغير | الافتراضي | الوصف |
 |---|---|---|
 | `PORT` | `3000` | المنفذ |
-| `HOST` | `0.0.0.0` | اجعله `127.0.0.1` لمنع الأجهزة الأخرى من الدخول |
+| `HOST` | `127.0.0.1` | هذا الجهاز فقط. اجعله `0.0.0.0` للسماح لأجهزة أخرى على شبكة خاصة موثوقة (الاتصال غير مشفّر) |
 | `DB_FILE` | `data/pharmacy.db` | مكان قاعدة البيانات |
 | `BACKUP_DIR` | `backups` | مكان النسخ الاحتياطية |
 
@@ -109,7 +111,8 @@ Offline pharmacy management system for a single branch, Arabic RTL UI, Sudanese 
 - **Stack:** Node.js ≥ 22.13 with **zero npm dependencies** (built-in `node:http` + `node:sqlite`), vanilla JS single-page app in `public/`. The only third-party code is SheetJS 0.20.3 (`public/vendor/xlsx.full.min.js`, Apache-2.0, loaded on demand for .xlsx import). Nothing to compile or download, which keeps installation on an offline PC trivial.
 - **Run:** `start.bat` (Windows) / `./start.sh`, then open `http://localhost:3000`. First login `admin` / `admin123` (forced change).
 - **Features:** POS with USB barcode scanner (keyboard wedge, global scan capture) and 58/80 mm thermal receipts; medicines with batch/expiry tracking and FEFO stock deduction; expiry & low-stock alerts; prescriptions dispensed through the POS; customers with credit balances; suppliers and purchase orders (receiving creates batches); invoices with full returns; admin reports (daily sales, cost, profit, top sellers, inventory value); two roles (admin / pharmacist); automatic and manual SQLite backups (`VACUUM INTO`), restore script.
-- **Security:** scrypt password hashes, HttpOnly SameSite=Strict session cookies, JSON-only writes, login throttling, pharmacists cannot see costs/profit.
+- **Security:** listens on `127.0.0.1` only by default; scrypt password hashes; HttpOnly SameSite=Strict session cookies (12 h, stored hashed, revoked on password change); temporary passwords must be changed before anything else works; JSON-only writes; login throttling; backups carry no sessions.
+- **Roles:** an admin does everything. A pharmacist sells at list price (no discounts or price overrides), manages customers and prescriptions, and receives purchase orders (ordered items and quantities only) — but cannot edit medicines, prices, stock or expiry dates, and cannot see costs, profit or other users' invoices.
 - **Tests:** `npm test` (API tests with `node:test`).
 
 ### Project layout

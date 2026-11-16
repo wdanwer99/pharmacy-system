@@ -16,9 +16,9 @@ if (major < 22 || (major === 22 && minor < 13)) {
 
 const ROOT = path.join(__dirname, '..');
 const PORT = Number(process.env.PORT) || 3000;
-// Listen on all interfaces so a second computer on the pharmacy network can connect.
-// Set HOST=127.0.0.1 to allow only this computer.
-const HOST = process.env.HOST || '0.0.0.0';
+// Only this computer can connect by default. The connection is plain HTTP (no encryption), so
+// set HOST=0.0.0.0 only if other devices on a trusted, private network really need access.
+const HOST = process.env.HOST || '127.0.0.1';
 const DB_FILE = process.env.DB_FILE || path.join(ROOT, 'data', 'pharmacy.db');
 const BACKUP_DIR = process.env.BACKUP_DIR || path.join(ROOT, 'backups');
 

@@ -1,5 +1,5 @@
 // Invoices list.
-import { GET, html, $, num, moneyH, qs, today, isAdmin, dateTime, empty, PAYMENT_LABELS, downloadCsv, debounce, showError } from '../core.js';
+import { GET, html, $, num, moneyH, qs, today, dateTime, empty, PAYMENT_LABELS, downloadCsv, debounce, showError } from '../core.js';
 import { setHeader } from '../main.js';
 import { icon } from '../icons.js';
 
@@ -11,7 +11,6 @@ export default async function sales(root) {
       <label>من <input type="date" id="from" value="${today()}"></label>
       <label>إلى <input type="date" id="to" value="${today()}"></label>
       <input type="search" id="q" class="search" placeholder="رقم الفاتورة أو اسم/هاتف العميل">
-      ${isAdmin() ? '' : html`<label class="check" style="margin:0"><input type="checkbox" id="all"> فواتير كل المستخدمين</label>`}
       <span class="spacer"></span><span id="sum" class="muted"></span>
     </div>
     <div class="card"><div class="table-wrap"><table class="tbl">
@@ -20,7 +19,7 @@ export default async function sales(root) {
 
   async function load() {
     try {
-      data = await GET('/api/sales' + qs({ from: $('#from').value, to: $('#to').value, q: $('#q').value.trim(), mine: $('#all')?.checked ? '0' : '' }));
+      data = await GET('/api/sales' + qs({ from: $('#from').value, to: $('#to').value, q: $('#q').value.trim() }));
     } catch (err) {
       return showError(err);
     }
@@ -35,7 +34,7 @@ export default async function sales(root) {
       : html`<tr><td colspan="8">${empty('لا توجد فواتير في هذه الفترة')}</td></tr>`;
   }
 
-  root.addEventListener('change', (e) => ['from', 'to', 'all'].includes(e.target.id) && load());
+  root.addEventListener('change', (e) => ['from', 'to'].includes(e.target.id) && load());
   $('#q').addEventListener('input', debounce(load));
   $('#rows').addEventListener('click', (e) => {
     const tr = e.target.closest('[data-id]');
