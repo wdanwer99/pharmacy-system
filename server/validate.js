@@ -17,7 +17,7 @@ function money(v, label, { required = false, min = 0 } = {}) {
     if (required) throw bad(`الحقل "${label}" مطلوب`);
     return 0;
   }
-  const n = Number(v);
+  const n = Number(typeof v === 'string' ? v.replace(/,/g, '') : v); // accept "1,250.50"
   if (!Number.isFinite(n) || n < min) throw bad(`قيمة "${label}" غير صحيحة`);
   return Math.round(n * 100) / 100;
 }
@@ -51,6 +51,17 @@ function id(v, label) {
   return n;
 }
 
+/** Last 4 digits of a bank (Bankak) transaction, or null. Arabic-Indic digits are accepted and normalised. */
+function bankRef(v) {
+  const s = (v == null ? '' : String(v))
+    .trim()
+    .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x660))
+    .replace(/[\u06f0-\u06f9]/g, (d) => String(d.charCodeAt(0) - 0x6f0));
+  if (!s) return null;
+  if (!/^\d{4}$/.test(s)) throw bad('رقم عملية بنكك يجب أن يكون آخر 4 أرقام فقط');
+  return s;
+}
+
 const bool = (v) => (v === true || v === 1 || v === '1' || v === 'true' ? 1 : 0);
 
 const round2 = (n) => Math.round((n + Number.EPSILON) * 100) / 100;
@@ -63,4 +74,4 @@ function today(offsetDays = 0) {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
 
-module.exports = { text, money, int, date, id, bool, round2, today };
+module.exports = { text, money, int, date, id, bankRef, bool, round2, today };

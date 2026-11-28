@@ -97,6 +97,15 @@ test('malformed requests get 400, not 500', async () => {
   assert.equal((await fetch(base + '/api/sales/%E0%A4%A', { headers: { Cookie: jars.admin } })).status, 400);
 });
 
+test('a cash-drawer shift must be open before selling', async () => {
+  assert.equal((await call('ph', 'GET', '/api/shifts/current')).data.shift, null);
+  assert.equal((await call('ph', 'POST', '/api/sales', { items: [{ medicine_id: 1, quantity: 1 }] })).status, 409);
+  const opened = await call('ph', 'POST', '/api/shifts/open', { opening_cash: 10000 });
+  assert.equal(opened.status, 200, JSON.stringify(opened.data));
+  assert.equal(opened.data.shift.opening_cash, 10000);
+  assert.equal((await call('admin', 'POST', '/api/shifts/open', { opening_cash: 0 })).status, 409, 'only one open shift');
+});
+
 let paracetamol, amoxicillin;
 
 test('medicines, stock and alerts', async () => {
@@ -281,9 +290,13 @@ test('expiry date changes are admin-only and logged', async () => {
 });
 
 test('pharmacist sells at list price only, without discount; others\' sales are hidden', async () => {
+  // A pharmacist without the admin's permission cannot change the price: a different price is refused
+  // (so the money taken always matches the screen), the list price is accepted.
   const free = await call('ph', 'POST', '/api/sales', { items: [{ medicine_id: paracetamol.id, quantity: 1, unit_price: 0 }] });
-  assert.equal(free.status, 200, JSON.stringify(free.data));
-  assert.equal(free.data.total, 1500, 'the price sent by a pharmacist is ignored');
+  assert.equal(free.status, 403, JSON.stringify(free.data));
+  const listed = await call('ph', 'POST', '/api/sales', { items: [{ medicine_id: paracetamol.id, quantity: 1, unit_price: 1500 }] });
+  assert.equal(listed.status, 200, JSON.stringify(listed.data));
+  assert.equal(listed.data.total, 1500);
   const disc = await call('ph', 'POST', '/api/sales', { items: [{ medicine_id: paracetamol.id, quantity: 1 }], discount: 100 });
   assert.equal(disc.status, 403);
   const adminPrice = await call('admin', 'POST', '/api/sales', { items: [{ medicine_id: paracetamol.id, quantity: 1, unit_price: 1200 }] });
@@ -293,6 +306,44 @@ test('pharmacist sells at list price only, without discount; others\' sales are 
   assert.ok(mine.length > 0 && mine.every((s) => s.user_name === 'سارة'));
   const recent = (await call('ph', 'GET', '/api/dashboard')).data.recent;
   assert.ok(recent.every((s) => s.user_name === 'سارة'));
+});
+
+test('admin quick price change: logged, used by the pharmacist, stale cart price is refused', async () => {
+  const id = paracetamol.id;
+  assert.equal((await call('ph', 'PUT', `/api/medicines/${id}/price`, { sell_price: 1 })).status, 403);
+  assert.equal((await call('admin', 'PUT', `/api/medicines/${id}/price`, { sell_price: 0 })).status, 400);
+  assert.equal((await call('admin', 'PUT', `/api/medicines/${id}/price`, {})).status, 400);
+
+  const changed = await call('admin', 'PUT', `/api/medicines/${id}/price`, { sell_price: 1750 });
+  assert.equal(changed.status, 200);
+  assert.equal(changed.data.sell_price, 1750);
+
+  // The pharmacist sees the new price, with who changed it and from what.
+  const med = (await call('ph', 'GET', `/api/medicines/${id}`)).data;
+  assert.equal(med.sell_price, 1750);
+  assert.equal(med.price_history[0].old_price, 1500);
+  assert.equal(med.price_history[0].new_price, 1750);
+  assert.ok(med.price_history[0].user_name);
+  const prices = (await call('ph', 'GET', `/api/medicines/prices?ids=${id},999999,abc`)).data;
+  assert.equal(prices.length, 1);
+  assert.equal(prices[0].sell_price, 1750);
+  assert.ok(prices[0].stock > 0);
+  assert.equal(prices[0].cost_price, undefined);
+
+  // A cart still showing the old price is refused with the new one, so the screen can update.
+  const stale = await call('ph', 'POST', '/api/sales', { items: [{ medicine_id: id, quantity: 1, list_price: 1500 }] });
+  assert.equal(stale.status, 409);
+  assert.deepEqual(stale.data.details, [{ medicine_id: id, name: med.name, old_price: 1500, new_price: 1750 }]);
+  const fresh = await call('ph', 'POST', '/api/sales', { items: [{ medicine_id: id, quantity: 1, list_price: 1750 }] });
+  assert.equal(fresh.status, 200, JSON.stringify(fresh.data));
+  assert.equal(fresh.data.total, 1750);
+
+  // The full edit form also records price changes; saving it without a price change records nothing.
+  const full = (await call('admin', 'GET', `/api/medicines/${id}`)).data;
+  assert.equal((await call('admin', 'PUT', `/api/medicines/${id}`, { ...full, sell_price: 1500 })).status, 200);
+  assert.equal((await call('admin', 'PUT', `/api/medicines/${id}`, { ...full, sell_price: 1500 })).status, 200);
+  const history = (await call('admin', 'GET', `/api/medicines/${id}`)).data.price_history;
+  assert.deepEqual(history.map((h) => [h.old_price, h.new_price]), [[1750, 1500], [1500, 1750]]);
 });
 
 test('prescription-only medicine needs a prescription or a recorded confirmation', async () => {
@@ -347,6 +398,19 @@ test('import without price or expiry: price 0 blocks sale, stock gets placeholde
   assert.match(sale.data.error, /سعر بيع/);
 });
 
+test('admin chooses which sidebar pages pharmacists see', async () => {
+  assert.equal((await call('ph', 'GET', '/api/settings')).data.pharmacist_hidden_pages, '');
+  const s = await call('admin', 'PUT', '/api/settings', { pharmacist_hidden_pages: ['suppliers', 'purchases', 'suppliers'] });
+  assert.equal(s.status, 200);
+  assert.equal(s.data.pharmacist_hidden_pages, 'suppliers,purchases');
+  // Pharmacists read the list (their sidebar is built from it) but cannot change it.
+  assert.equal((await call('ph', 'GET', '/api/settings')).data.pharmacist_hidden_pages, 'suppliers,purchases');
+  assert.equal((await call('ph', 'PUT', '/api/settings', { pharmacist_hidden_pages: [] })).status, 403);
+  // Only known pharmacist pages can be hidden.
+  assert.equal((await call('admin', 'PUT', '/api/settings', { pharmacist_hidden_pages: ['users'] })).status, 400);
+  assert.equal((await call('admin', 'PUT', '/api/settings', { pharmacist_hidden_pages: [] })).data.pharmacist_hidden_pages, '');
+});
+
 test('settings and backups', async () => {
   const s = await call('admin', 'PUT', '/api/settings', { pharmacy_name: 'صيدلية الاختبار', expiry_alert_days: '60' });
   assert.equal(s.data.pharmacy_name, 'صيدلية الاختبار');
@@ -366,4 +430,232 @@ test('settings and backups', async () => {
   assert.equal(copy.prepare('SELECT COUNT(*) AS n FROM users').get().n, 1);
   assert.equal(Object.values(copy.prepare('PRAGMA integrity_check').get())[0], 'ok');
   copy.close();
+});
+
+// ---------------------------------------------------------------------------------------------
+// Money: shifts, customer payments, supplier payments, expenses, finance report
+// ---------------------------------------------------------------------------------------------
+test('shift closing reconciles the cash drawer', async () => {
+  // Close the shift the earlier tests ran in, with the drawer exactly right.
+  const before = (await call('admin', 'GET', '/api/shifts/current')).data;
+  const closedFirst = await call('admin', 'POST', '/api/shifts/close', { counted_cash: before.summary.expected_cash });
+  assert.equal(closedFirst.data.shift.difference, 0);
+  assert.equal((await call('ph', 'POST', '/api/sales', { items: [{ medicine_id: 1, quantity: 1 }] })).status, 409);
+  const finBefore = (await call('admin', 'GET', '/api/reports/finance')).data;
+  const receivablesBefore = finBefore.receivables;
+
+  const med = (await call('admin', 'POST', '/api/medicines', {
+    name: 'دواء الصندوق', sell_price: 100, cost_price: 60, initial_quantity: 100, expiry_date: v.today(300),
+  })).data;
+  const item = (quantity) => [{ medicine_id: med.id, quantity }];
+  assert.equal((await call('ph', 'POST', '/api/shifts/open', { opening_cash: 1000 })).status, 200);
+
+  // Cash 200, bank 100, credit 300 with 50 down.
+  const cashSale = (await call('ph', 'POST', '/api/sales', { items: item(2), paid: 500 })).data;
+  assert.equal(cashSale.change_due, 300);
+  assert.deepEqual(cashSale.payments.map((p) => [p.amount, p.method]), [[200, 'cash']]);
+  const bankSale = (await call('ph', 'POST', '/api/sales', { items: item(1), payment_method: 'bank' })).data;
+  assert.deepEqual(bankSale.payments.map((p) => [p.amount, p.method]), [[100, 'bank']]);
+  const cust = (await call('ph', 'POST', '/api/customers', { name: 'عميل الدين' })).data;
+  const credit = (await call('ph', 'POST', '/api/sales', {
+    items: item(3), payment_method: 'credit', customer_id: cust.id, paid: 50,
+  })).data;
+  assert.equal(credit.paid, 50);
+
+  // Debt collection is logged per payment, with who took it and how.
+  await call('ph', 'POST', `/api/sales/${credit.id}/pay`, { amount: 100, method: 'bank' });
+  const afterPay = (await call('ph', 'POST', `/api/sales/${credit.id}/pay`, { amount: 50 })).data;
+  assert.equal(afterPay.paid, 200);
+  assert.deepEqual(afterPay.payments.map((p) => [p.amount, p.method]), [[50, 'cash'], [100, 'bank'], [50, 'cash']]);
+  assert.ok(afterPay.payments.every((p) => p.user_name === 'سارة'));
+  assert.equal((await call('ph', 'POST', `/api/sales/${credit.id}/pay`, { amount: 101 })).status, 400);
+
+  // Returning the cash sale takes the cash back out of the drawer.
+  const returned = (await call('admin', 'POST', `/api/sales/${cashSale.id}/return`, { reason: 'تجربة' })).data;
+  assert.deepEqual(returned.payments.map((p) => [p.amount, p.method]), [[200, 'cash'], [-200, 'cash']]);
+
+  // Expenses: only the one paid from the drawer affects the count.
+  assert.equal((await call('ph', 'POST', '/api/expenses', { category: 'x', amount: 5, method: 'drawer' })).status, 403);
+  assert.equal((await call('ph', 'GET', '/api/expenses')).status, 403);
+  assert.equal((await call('admin', 'POST', '/api/expenses', { category: 'x', amount: 0, method: 'bank' })).status, 400);
+  assert.equal((await call('admin', 'POST', '/api/expenses', { category: 'x', amount: 5, method: 'wallet' })).status, 400);
+  const drawerExp = await call('admin', 'POST', '/api/expenses', { category: 'نقل وترحيل', description: 'توصيل', amount: 30, method: 'drawer' });
+  assert.equal(drawerExp.status, 200, JSON.stringify(drawerExp.data));
+  const rent = (await call('admin', 'POST', '/api/expenses', { category: 'إيجار', amount: 500, method: 'bank', expense_date: v.today() })).data;
+  const mistake = (await call('admin', 'POST', '/api/expenses', { category: 'أخرى', amount: 7, method: 'cash' })).data;
+  assert.equal((await call('admin', 'DELETE', `/api/expenses/${mistake.id}`, {})).status, 200);
+
+  // Supplier debt: receive 10 x 60 = 600, pay 100 from the drawer and 200 by bank -> 300 still owed.
+  const sup = (await call('admin', 'POST', '/api/suppliers', { name: 'مورد الدين' })).data;
+  const po = (await call('admin', 'POST', '/api/purchase-orders', {
+    supplier_id: sup.id, status: 'ordered', items: [{ medicine_id: med.id, quantity: 10, cost_price: 60 }],
+  })).data;
+  assert.equal((await call('admin', 'POST', `/api/purchase-orders/${po.id}/payments`, { amount: 10, method: 'bank' })).status, 400, 'not received yet');
+  await call('admin', 'POST', `/api/purchase-orders/${po.id}/receive`, {
+    items: [{ medicine_id: med.id, quantity: 10, cost_price: 60, expiry_date: v.today(400) }],
+  });
+  assert.equal((await call('ph', 'POST', `/api/purchase-orders/${po.id}/payments`, { amount: 10, method: 'drawer' })).status, 403);
+  assert.equal((await call('admin', 'POST', `/api/purchase-orders/${po.id}/payments`, { amount: 100, method: 'drawer' })).status, 200);
+  assert.equal((await call('admin', 'POST', `/api/purchase-orders/${po.id}/payments`, { amount: 200, method: 'bank' })).status, 200);
+  assert.equal((await call('admin', 'POST', `/api/purchase-orders/${po.id}/payments`, { amount: 301, method: 'bank' })).status, 400);
+  const extra = await call('admin', 'POST', `/api/purchase-orders/${po.id}/payments`, { amount: 40, method: 'cash' });
+  assert.equal(extra.data.due, 260);
+  const poNow = (await call('admin', 'GET', `/api/purchase-orders/${po.id}`)).data;
+  assert.equal(poNow.paid, 340);
+  assert.equal(poNow.payments.length, 3);
+  // Undo the last payment (entered by mistake).
+  assert.equal((await call('admin', 'DELETE', `/api/supplier-payments/${poNow.payments[2].id}`, {})).status, 200);
+  assert.equal((await call('admin', 'GET', `/api/purchase-orders/${po.id}`)).data.paid, 300);
+  const supRow = (await call('admin', 'GET', '/api/suppliers')).data.find((s) => s.id === sup.id);
+  assert.equal(supRow.balance, 300);
+  const payables = (await call('admin', 'GET', '/api/payables')).data;
+  assert.ok(payables.orders.some((o) => o.id === po.id && o.due === 300));
+  // A pharmacist sees none of it.
+  const phPo = (await call('ph', 'GET', `/api/purchase-orders/${po.id}`)).data;
+  assert.equal(phPo.paid, undefined);
+  assert.equal(phPo.payments, undefined);
+  assert.equal((await call('ph', 'GET', '/api/suppliers')).data.find((s) => s.id === sup.id).balance, undefined);
+  assert.equal((await call('ph', 'GET', '/api/payables')).status, 403);
+  assert.equal((await call('ph', 'GET', '/api/reports/finance')).status, 403);
+  assert.equal((await call('ph', 'GET', '/api/shifts')).status, 403);
+
+  // Drawer: 1000 + 200 + 50 + 50 - 200 (refund) - 30 (expense) - 100 (supplier) = 970.
+  const phView = (await call('ph', 'GET', '/api/shifts/current')).data;
+  assert.equal(phView.summary.expected_cash, undefined, 'blind count: the cashier does not see the expected amount');
+  assert.equal(phView.summary.cash_received, undefined);
+  const adminView = (await call('admin', 'GET', '/api/shifts/current')).data;
+  assert.equal(adminView.summary.expected_cash, 970);
+  assert.equal(adminView.summary.bank_received, 200);
+  assert.equal(adminView.summary.unpaid_credit, 100);
+
+  assert.equal((await call('ph', 'POST', '/api/shifts/close', {})).status, 400, 'the count is required');
+  const closed = await call('ph', 'POST', '/api/shifts/close', { counted_cash: 950, notes: 'ناقص 20' });
+  assert.equal(closed.status, 200, JSON.stringify(closed.data));
+  assert.equal(closed.data.shift.expected_cash, 970);
+  assert.equal(closed.data.shift.difference, -20);
+  assert.equal(closed.data.shift.closed_by_name, 'سارة');
+  assert.equal((await call('ph', 'POST', '/api/shifts/close', { counted_cash: 1 })).status, 409);
+
+  // With the drawer closed: no cash may move, and what was counted cannot be deleted.
+  assert.equal((await call('ph', 'POST', '/api/sales', { items: item(1) })).status, 409);
+  assert.equal((await call('ph', 'POST', `/api/sales/${credit.id}/pay`, { amount: 10 })).status, 409);
+  assert.equal((await call('ph', 'POST', `/api/sales/${credit.id}/pay`, { amount: 10, method: 'bank' })).status, 200);
+  assert.equal((await call('admin', 'POST', '/api/expenses', { category: 'x', amount: 5, method: 'drawer' })).status, 409);
+  assert.equal((await call('admin', 'DELETE', `/api/expenses/${drawerExp.data.id}`, {})).status, 400);
+  assert.equal((await call('admin', 'DELETE', `/api/supplier-payments/${poNow.payments[0].id}`, {})).status, 400);
+
+  const list = (await call('admin', 'GET', '/api/shifts')).data.rows;
+  assert.equal(list[0].difference, -20);
+  const detail = (await call('admin', 'GET', `/api/shifts/${list[0].id}`)).data;
+  assert.equal(detail.summary.expected_cash, 970);
+  assert.equal(detail.expenses.length, 1);
+  assert.equal(detail.supplier_payments.length, 1);
+  assert.equal(detail.payments.length, 6);
+
+  // Finance report: net profit counts expenses; debts both ways are visible.
+  const fin = (await call('admin', 'GET', `/api/reports/finance?from=${v.today()}&to=${v.today()}`)).data;
+  assert.equal(fin.profit.expenses, 530);
+  assert.equal(fin.profit.net_profit, v.round2(fin.profit.gross_profit - 530 - fin.profit.stock_losses));
+  assert.ok(fin.expenses_by_category.some((c) => c.category === 'إيجار' && c.total === 500));
+  assert.equal(fin.cash_flow.supplier_paid, 300);
+  assert.equal(fin.cash_flow.net, v.round2(fin.cash_flow.money_in - 300 - 530));
+  assert.equal(fin.receivables, v.round2(receivablesBefore + 90));
+  assert.equal(fin.payables, v.round2(finBefore.payables + 300));
+  assert.equal(fin.shifts.shortage, 20);
+  assert.equal(rent.method, 'bank');
+});
+
+test('upgrade: invoices made before money tracking get payment and refund rows', async () => {
+  const { DatabaseSync } = require('node:sqlite');
+  const file = path.join(backupDir, 'old.sqlite');
+  openDatabase(file).close();
+  const old = new DatabaseSync(file);
+  old.exec(`
+    INSERT INTO sales (id, user_id, subtotal, total, paid, payment_method, status) VALUES (1, 1, 100, 100, 100, 'cash', 'completed');
+    INSERT INTO sales (id, user_id, subtotal, total, paid, payment_method, status) VALUES (2, 1, 300, 300, 120, 'credit', 'completed');
+    INSERT INTO sales (id, user_id, subtotal, total, paid, payment_method, status, returned_by, returned_at)
+      VALUES (3, 1, 50, 50, 50, 'bank', 'returned', 1, '2026-01-02 10:00:00');
+    PRAGMA user_version = 1;
+  `);
+  old.close();
+  const upgraded = openDatabase(file);
+  const rows = upgraded.prepare('SELECT sale_id, amount, method FROM sale_payments ORDER BY sale_id, id').all().map((r) => ({ ...r }));
+  assert.deepEqual(rows, [
+    { sale_id: 1, amount: 100, method: 'cash' },
+    { sale_id: 2, amount: 120, method: 'cash' },
+    { sale_id: 3, amount: 50, method: 'bank' },
+    { sale_id: 3, amount: -50, method: 'bank' },
+  ]);
+  upgraded.close();
+  // Opening it again must not duplicate anything.
+  const again = openDatabase(file);
+  assert.equal(again.prepare('SELECT COUNT(*) AS n FROM sale_payments').get().n, 4);
+  again.close();
+});
+
+test('bankak transfers: last 4 digits, admin list and matching', async () => {
+  await call('admin', 'POST', '/api/shifts/open', { opening_cash: 0 });
+  const med = (await call('admin', 'GET', '/api/medicines?q=' + encodeURIComponent('دواء الصندوق'))).data[0];
+  const items = [{ medicine_id: med.id, quantity: 1 }];
+  const before = (await call('admin', 'GET', `/api/bank-transfers?from=${v.today()}&to=${v.today()}`)).data.summary;
+
+  // The number is optional, but if given it must be exactly 4 digits. Leading zeros are kept.
+  assert.equal((await call('ph', 'POST', '/api/sales', { items, payment_method: 'bank', bank_ref: '123' })).status, 400);
+  assert.equal((await call('ph', 'POST', '/api/sales', { items, payment_method: 'bank', bank_ref: '12345' })).status, 400);
+  assert.equal((await call('ph', 'POST', '/api/sales', { items, payment_method: 'bank', bank_ref: '12a4' })).status, 400);
+  const withRef = (await call('ph', 'POST', '/api/sales', { items, payment_method: 'bank', bank_ref: '0042' })).data;
+  assert.equal(withRef.payments[0].bank_ref, '0042');
+  const arabic = (await call('ph', 'POST', '/api/sales', { items, payment_method: 'bank', bank_ref: '٠٠٤٢' })).data;
+  assert.equal(arabic.payments[0].bank_ref, '0042', 'Arabic digits are stored as 0-9');
+  const noRef = (await call('ph', 'POST', '/api/sales', { items, payment_method: 'bank' })).data;
+  assert.equal(noRef.payments[0].bank_ref, null);
+  // Ignored for cash.
+  const cashSale = (await call('ph', 'POST', '/api/sales', { items, payment_method: 'cash', bank_ref: '9999' })).data;
+  assert.equal(cashSale.payments[0].bank_ref, null);
+
+  // A debt paid by Bankak carries its own number.
+  const cust = (await call('ph', 'POST', '/api/customers', { name: 'عميل بنكك' })).data;
+  const credit = (await call('ph', 'POST', '/api/sales', { items, payment_method: 'credit', customer_id: cust.id, paid: 0 })).data;
+  assert.equal((await call('ph', 'POST', `/api/sales/${credit.id}/pay`, { amount: 40, method: 'bank', bank_ref: '77' })).status, 400);
+  const paid = (await call('ph', 'POST', `/api/sales/${credit.id}/pay`, { amount: 40, method: 'bank', bank_ref: '7781' })).data;
+  assert.equal(paid.payments.at(-1).bank_ref, '7781');
+
+  assert.equal((await call('ph', 'GET', '/api/bank-transfers')).status, 403);
+  const list = (await call('admin', 'GET', `/api/bank-transfers?from=${v.today()}&to=${v.today()}`)).data;
+  assert.equal(list.summary.count, before.count + 4);
+  assert.equal(list.summary.total, v.round2(before.total + 100 + 100 + 100 + 40));
+  assert.equal(list.summary.missing_ref, before.missing_ref + 1);
+  const mine = list.rows.filter((r) => [withRef.id, arabic.id, noRef.id, credit.id].includes(r.sale_id));
+  assert.equal(mine.length, 4);
+  assert.ok(mine.every((r) => r.user_name === 'سارة' && !r.matched_at));
+  assert.equal(mine.find((r) => r.sale_id === credit.id).kind, 'debt');
+  assert.equal(mine.find((r) => r.sale_id === credit.id).customer_name, 'عميل بنكك');
+  assert.equal(mine.find((r) => r.sale_id === withRef.id).kind, 'sale');
+  // The same digits twice on one day are flagged.
+  assert.equal(mine.find((r) => r.sale_id === withRef.id).duplicate, true);
+  assert.equal(mine.find((r) => r.sale_id === arabic.id).duplicate, true);
+  assert.equal(mine.find((r) => r.sale_id === credit.id).duplicate, false);
+
+  // Matching against the bank statement.
+  const row = mine.find((r) => r.sale_id === withRef.id);
+  assert.equal((await call('ph', 'POST', `/api/bank-transfers/${row.id}/match`, { matched: true })).status, 403);
+  assert.equal((await call('admin', 'POST', `/api/bank-transfers/${row.id}/match`, { matched: true })).status, 200);
+  const q = `from=${v.today()}&to=${v.today()}`;
+  const matched = (await call('admin', 'GET', `/api/bank-transfers?${q}&status=matched`)).data;
+  assert.ok(matched.rows.some((r) => r.id === row.id && r.matched_by_name));
+  assert.equal(matched.summary.matched_count, before.matched_count + 1);
+  const unmatched = (await call('admin', 'GET', `/api/bank-transfers?${q}&status=unmatched`)).data.rows;
+  assert.ok(!unmatched.some((r) => r.id === row.id));
+  await call('admin', 'POST', `/api/bank-transfers/${row.id}/match`, { matched: false });
+  assert.ok((await call('admin', 'GET', `/api/bank-transfers?${q}&status=unmatched`)).data.rows.some((r) => r.id === row.id));
+
+  // The admin can fill in or correct the digits.
+  const blank = mine.find((r) => r.sale_id === noRef.id);
+  assert.ok((await call('admin', 'GET', `/api/bank-transfers?${q}&status=noref`)).data.rows.some((r) => r.id === blank.id));
+  assert.equal((await call('admin', 'PUT', `/api/bank-transfers/${blank.id}`, { bank_ref: 'abcd' })).status, 400);
+  assert.equal((await call('admin', 'PUT', `/api/bank-transfers/${blank.id}`, { bank_ref: '5150' })).status, 200);
+  assert.equal((await call('admin', 'GET', `/api/sales/${noRef.id}`)).data.payments[0].bank_ref, '5150');
+  // Cash payments are not bank transfers.
+  const cashPaymentId = db.prepare("SELECT id FROM sale_payments WHERE sale_id = ?").get(cashSale.id).id;
+  assert.equal((await call('admin', 'POST', `/api/bank-transfers/${cashPaymentId}/match`, { matched: true })).status, 404);
 });

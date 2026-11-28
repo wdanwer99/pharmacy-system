@@ -1,5 +1,5 @@
 // Reusable widgets: autocomplete search box, barcode scanner listener.
-import { GET, html, esc, num, money, debounce, state, qs } from './core.js';
+import { GET, html, esc, num, money, debounce, state, qs, packOf, stockText, stripName, BOX, boxLabel } from './core.js';
 
 /**
  * Turn an <input> into an autocomplete.
@@ -107,8 +107,10 @@ export function medicinePicker(input, onPick, { showCost = false } = {}) {
       <div class="ac-main"><b>${m.name}</b>${m.generic_name ? html` <small>${m.generic_name}</small>` : ''}
         ${m.requires_prescription ? html`<span class="badge warn">بوصفة</span>` : ''}</div>
       <div class="ac-meta">
-        <span class="${m.stock <= 0 ? 'text-danger' : ''}">المخزون: ${num(m.stock)}</span>
-        <span>${showCost ? `الشراء: ${money(m.cost_price)}` : money(m.sell_price)}</span>
+        <span class="${m.stock <= 0 ? 'text-danger' : ''}">المخزون: ${stockText(m.stock, m)}</span>
+        <span>${showCost
+          ? `الشراء${packOf(m) > 1 ? ` لل${BOX}` : ''}: ${money(m.cost_price * packOf(m))}`
+          : packOf(m) > 1 ? `${boxLabel(m)} ${money(m.pack_price)} · ${stripName(m)} ${money(m.sell_price)}` : money(m.sell_price)}</span>
       </div>`,
     onPick: (m) => {
       input.value = '';

@@ -1,15 +1,24 @@
 // Invoices list.
-import { GET, html, $, num, moneyH, qs, today, dateTime, empty, PAYMENT_LABELS, downloadCsv, debounce, showError } from '../core.js';
+import { GET, html, $, num, moneyH, qs, today, dateTime, empty, PAYMENT_LABELS, downloadCsv, debounce, showError, isAdmin } from '../core.js';
 import { setHeader } from '../main.js';
 import { icon } from '../icons.js';
 
 export default async function sales(root) {
   setHeader('الفواتير', html`<button class="btn" id="csv">${icon('download')} تصدير</button>`);
   let data = { rows: [] };
+  // Admins can narrow the list to one pharmacist (pharmacists only ever see their own invoices).
+  let users = [];
+  if (isAdmin()) {
+    try {
+      users = await GET('/api/users');
+    } catch {}
+  }
   root.innerHTML = html`
     <div class="toolbar">
       <label>من <input type="date" id="from" value="${today()}"></label>
       <label>إلى <input type="date" id="to" value="${today()}"></label>
+      ${isAdmin() ? html`<label>الصيدلي <select id="user"><option value="">الكل</option>
+        ${users.map((u) => html`<option value="${u.id}">${u.full_name}${u.active ? '' : ' (موقوف)'}</option>`)}</select></label>` : ''}
       <input type="search" id="q" class="search" placeholder="رقم الفاتورة أو اسم/هاتف العميل">
       <span class="spacer"></span><span id="sum" class="muted"></span>
     </div>
@@ -19,7 +28,7 @@ export default async function sales(root) {
 
   async function load() {
     try {
-      data = await GET('/api/sales' + qs({ from: $('#from').value, to: $('#to').value, q: $('#q').value.trim() }));
+      data = await GET('/api/sales' + qs({ from: $('#from').value, to: $('#to').value, q: $('#q').value.trim(), user_id: $('#user')?.value || '' }));
     } catch (err) {
       return showError(err);
     }
@@ -34,7 +43,7 @@ export default async function sales(root) {
       : html`<tr><td colspan="8">${empty('لا توجد فواتير في هذه الفترة')}</td></tr>`;
   }
 
-  root.addEventListener('change', (e) => ['from', 'to'].includes(e.target.id) && load());
+  root.addEventListener('change', (e) => ['from', 'to', 'user'].includes(e.target.id) && load());
   $('#q').addEventListener('input', debounce(load));
   $('#rows').addEventListener('click', (e) => {
     const tr = e.target.closest('[data-id]');

@@ -1,5 +1,5 @@
 // Thermal receipt printing (58mm / 80mm roll printers) from the browser.
-import { html, num, state, PAYMENT_LABELS, dateTime } from './core.js';
+import { html, num, state, PAYMENT_LABELS, dateTime, soldQtyText, splitParts } from './core.js';
 
 function receiptHtml(sale) {
   const s = state.settings;
@@ -42,7 +42,7 @@ function receiptHtml(sale) {
     <tr><th>الصنف</th><th class="n">الكمية × السعر</th><th class="n">المجموع</th></tr>
     ${sale.items.map(
       (i) => html`<tr><td colspan="3" class="item-name">${i.name}</td></tr>
-        <tr><td></td><td class="n">${num(i.quantity)} × ${num(i.unit_price)}</td><td class="n">${num(i.line_total)}</td></tr>`
+        <tr><td></td><td class="n">${soldQtyText(i)} × ${num(i.unit_price)}</td><td class="n">${num(i.line_total)}</td></tr>`
     )}
   </table>
   <hr>
@@ -51,6 +51,8 @@ function receiptHtml(sale) {
     ${sale.discount > 0 ? html`<tr><td>الخصم</td><td class="n">- ${num(sale.discount)} ${cur}</td></tr>` : ''}
     <tr class="grand"><td>الإجمالي</td><td class="n">${num(sale.total)} ${cur}</td></tr>
     <tr><td>طريقة الدفع</td><td style="text-align:left">${PAYMENT_LABELS[sale.payment_method] || sale.payment_method}</td></tr>
+    ${sale.payment_method === 'split' ? html`<tr><td>منها ببنكك</td><td class="n">${num(splitParts(sale).bank)} ${cur}</td></tr>
+      <tr><td>ونقداً</td><td class="n">${num(splitParts(sale).cash)} ${cur}</td></tr>` : ''}
     <tr><td>المدفوع</td><td class="n">${num(sale.paid + (sale.change_due || 0))} ${cur}</td></tr>
     ${sale.change_due > 0 ? html`<tr><td>الباقي للعميل</td><td class="n">${num(sale.change_due)} ${cur}</td></tr>` : ''}
     ${due > 0 ? html`<tr><td><b>المتبقي (دين)</b></td><td class="n"><b>${num(due)} ${cur}</b></td></tr>` : ''}

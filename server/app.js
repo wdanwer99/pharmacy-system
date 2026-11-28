@@ -12,10 +12,13 @@ const PASSWORD_CHANGE_ROUTES = new Set(['GET /api/me', 'POST /api/me/password', 
 function createApp({ db, config }) {
   const router = new Router();
   auth.register(router, { db });
-  const inventory = require('./api/inventory').register(router, { db });
+  const inventory = require('./api/inventory').register(router, { db, config });
   require('./api/sales').register(router, { db });
   require('./api/partners').register(router, { db, inventory });
   require('./api/reports').register(router, { db, config });
+  require('./api/finance').register(router, { db });
+  require('./api/supplier-accounts').register(router, { db });
+  require('./api/needs').register(router, { db });
 
   return async function handle(req, res) {
     const url = new URL(req.url, 'http://localhost');

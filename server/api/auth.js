@@ -6,6 +6,9 @@ const v = require('../validate');
 // A session lasts one working day; staff log in again the next morning.
 const SESSION_HOURS = 12;
 const ROLES = ['admin', 'pharmacist'];
+// Sidebar pages the admin may hide from pharmacists (ids of the non-admin entries of NAV in public/js/main.js).
+const PHARMACIST_PAGES = ['dashboard', 'pos', 'shift', 'medicines', 'alerts', 'needs', 'sales', 'prescriptions',
+  'customers', 'suppliers', 'purchases'];
 
 // Simple in-memory login throttling: 10 failed attempts per username per 15 minutes.
 const failures = new Map();
@@ -23,6 +26,7 @@ const publicUser = (u) =>
     full_name: u.full_name,
     role: u.role,
     active: u.active,
+    can_edit_sale_price: u.can_edit_sale_price ? 1 : 0,
     must_change_password: u.must_change_password,
     created_at: u.created_at,
   };
@@ -82,9 +86,12 @@ function register(router, { db }) {
     const pw = String(body.password || '');
     if (pw.length < 6) throw bad('كلمة المرور يجب أن تكون 6 أحرف على الأقل');
     if (db.prepare('SELECT 1 FROM users WHERE username = ?').get(username)) throw bad('اسم المستخدم مستخدم مسبقاً');
+    const canEditPrice = role === 'pharmacist' ? v.bool(body.can_edit_sale_price) : 0;
     const r = db
-      .prepare('INSERT INTO users (username, full_name, password_hash, role, must_change_password) VALUES (?,?,?,?,1)')
-      .run(username, full_name, hashPassword(pw), role);
+      .prepare(
+        'INSERT INTO users (username, full_name, password_hash, role, must_change_password, can_edit_sale_price) VALUES (?,?,?,?,1,?)'
+      )
+      .run(username, full_name, hashPassword(pw), role, canEditPrice);
     return publicUser(db.prepare('SELECT * FROM users WHERE id = ?').get(r.lastInsertRowid));
   });
 
@@ -97,7 +104,11 @@ function register(router, { db }) {
     if (target.id === user.id && (role !== 'admin' || !active)) {
       throw bad('لا يمكنك إلغاء صلاحية المدير أو تعطيل حسابك الحالي');
     }
-    db.prepare('UPDATE users SET full_name = ?, role = ?, active = ? WHERE id = ?').run(full_name, role, active, target.id);
+    // Only meaningful for pharmacists (an admin can always change prices); kept as is when not sent.
+    const canEditPrice = role !== 'pharmacist' ? 0
+      : body.can_edit_sale_price === undefined ? target.can_edit_sale_price : v.bool(body.can_edit_sale_price);
+    db.prepare('UPDATE users SET full_name = ?, role = ?, active = ?, can_edit_sale_price = ? WHERE id = ?')
+      .run(full_name, role, active, canEditPrice, target.id);
     if (body.password) {
       const pw = String(body.password);
       if (pw.length < 6) throw bad('كلمة المرور يجب أن تكون 6 أحرف على الأقل');
@@ -118,12 +129,21 @@ function register(router, { db }) {
 
   router.put('/api/settings', 'admin', ({ body }) => {
     const allowed = ['pharmacy_name', 'pharmacy_address', 'pharmacy_phone', 'currency', 'receipt_footer',
-      'expiry_alert_days', 'receipt_width_mm', 'tax_number'];
+      'expiry_alert_days', 'critical_expiry_days', 'receipt_width_mm', 'tax_number', 'pharmacist_hidden_pages'];
     const up = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
     for (const k of allowed) {
       if (body[k] === undefined) continue;
+      if (k === 'pharmacist_hidden_pages') {
+        const list = Array.isArray(body[k]) ? body[k] : String(body[k]).split(',');
+        const keys = [...new Set(list.map((x) => String(x).trim()).filter(Boolean))];
+        const unknown = keys.find((x) => !PHARMACIST_PAGES.includes(x));
+        if (unknown) throw bad(`صفحة غير معروفة: ${unknown}`);
+        up.run(k, keys.join(','));
+        continue;
+      }
       let val = v.text(body[k], k, { max: 300 }) ?? '';
       if (k === 'expiry_alert_days') val = String(v.int(val || 90, 'أيام تنبيه الصلاحية', { min: 1 }));
+      if (k === 'critical_expiry_days') val = String(v.int(val || 7, 'أيام التنبيه العاجل للصلاحية', { min: 1 }));
       if (k === 'receipt_width_mm') val = ['58', '80'].includes(val) ? val : '80';
       up.run(k, val);
     }

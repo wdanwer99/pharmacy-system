@@ -72,8 +72,8 @@ export const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 // ---------- Formatting ----------
 const numFmt = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
 export const num = (n) => numFmt.format(Number(n) || 0);
-export const money = (n) => `${num(n)} ${state.settings.currency || 'ج.س'}`;
-export const moneyH = (n) => html`<span class="money">${num(n)} <small>${state.settings.currency || 'ج.س'}</small></span>`;
+export const money = (n) => `${Number(n) < 0 ? '\u200e' : ''}${num(n)} ${state.settings.currency || 'ج.س'}`;
+export const moneyH = (n) => html`<span class="money"><span dir="ltr">${num(n)}</span> <small>${state.settings.currency || 'ج.س'}</small></span>`;
 export const ltr = (s) => html`<span dir="ltr" class="ltr">${s ?? ''}</span>`;
 export const dateOnly = (s) => (s ? String(s).slice(0, 10) : '');
 export const dateTime = (s) => (s ? String(s).replace('T', ' ').slice(0, 16) : '');
@@ -88,8 +88,17 @@ export function daysUntil(dateStr) {
   const b = new Date(dateStr + 'T00:00:00');
   return Math.round((b - a) / 86400000);
 }
-export const PAYMENT_LABELS = { cash: 'نقداً', bank: 'تحويل بنكي (بنكك)', card: 'بطاقة', credit: 'آجل (دين)' };
+export const PAYMENT_LABELS = { cash: 'نقداً', bank: 'تحويل بنكي (بنكك)', card: 'بطاقة', credit: 'آجل (دين)', split: 'بنكك + نقداً' };
+/** The Bankak and cash parts of a split-payment sale, from its payment rows. */
+export function splitParts(sale) {
+  const sum = (m) => (sale.payments || []).filter((p) => p.method === m && p.amount > 0).reduce((a, p) => a + p.amount, 0);
+  return { bank: sum('bank'), cash: sum('cash') };
+}
 export const ROLE_LABELS = { admin: 'مدير', pharmacist: 'صيدلي' };
+/** How a customer paid. */
+export const RECEIPT_LABELS = { cash: 'نقداً', bank: 'تحويل بنكي (بنكك)', card: 'بطاقة' };
+/** Where money paid out came from. */
+export const PAYOUT_LABELS = { bank: 'تحويل بنكي', cash: 'نقداً من خارج الدرج', drawer: 'من درج الكاشير' };
 
 export function expiryBadge(date) {
   if (!date) return '';
@@ -101,6 +110,42 @@ export function expiryBadge(date) {
 }
 
 export const isAdmin = () => state.user?.role === 'admin';
+/** May change the price of a line at the till: the admin, or a pharmacist the admin allowed (never below cost). */
+export const canEditSalePrice = () => isAdmin() || state.user?.can_edit_sale_price === 1;
+
+// ---------- Boxes and strips ----------
+// A medicine with boxes (pack_size > 1) keeps its stock, strip price (sell_price) and cost per strip;
+// pack_price is the price of a whole box.
+export const BOX = 'علبة';
+/** Strips in one box (1 = the medicine has no boxes). */
+export const packOf = (m) => (m && m.pack_size > 1 ? m.pack_size : 1);
+/** Name of the small unit of a medicine with boxes. */
+export const stripName = (m) => (m?.unit && m.unit !== BOX ? m.unit : 'شريط');
+/** "10 شرائط", "2 شريطان", "12 شريطاً" — how many strips a box holds, in words a cashier reads naturally. */
+export function stripsCount(n, m) {
+  const name = stripName(m);
+  if (name !== 'شريط') return `${num(n)} ${name}`;
+  if (n === 1) return '1 شريط';
+  if (n === 2) return 'شريطان';
+  return `${num(n)} ${n <= 10 ? 'شرائط' : 'شريطاً'}`;
+}
+/** Label of the box option at the till: "علبة (10 شرائط)". */
+export const boxLabel = (m) => `${BOX} (${stripsCount(packOf(m), m)})`;
+/** A quantity of strips as boxes + strips, e.g. "3 علبة + 2 شريط". Plain number for medicines without boxes. */
+export function stockText(qty, m) {
+  const n = packOf(m);
+  qty = Number(qty) || 0;
+  if (n === 1 || qty < 0) return num(qty);
+  const boxes = Math.floor(qty / n);
+  const rest = qty - boxes * n;
+  const parts = [boxes ? `${num(boxes)} ${BOX}` : '', rest || !boxes ? `${num(rest)} ${stripName(m)}` : ''];
+  return parts.filter(Boolean).join(' + ');
+}
+/** A sold line (sale_items row) as "2 علبة" / "3 شريط" / "5". */
+export function soldQtyText(item) {
+  if (item.pack_size > 1) return `${num(item.quantity / item.pack_size)} ${BOX}`;
+  return item.medicine_pack_size > 1 ? `${num(item.quantity)} ${stripName(item)}` : num(item.quantity);
+}
 
 // ---------- Toasts ----------
 export function toast(message, type = 'ok') {
@@ -120,7 +165,8 @@ export function toast(message, type = 'ok') {
 }
 export function showError(err) {
   let msg = err?.message || String(err);
-  if (err?.details?.length) msg += '\n' + err.details.map((d) => `سطر ${d.row}: ${d.message}`).join('\n');
+  const rows = (err?.details || []).filter((d) => d && d.row !== undefined);
+  if (rows.length) msg += '\n' + rows.map((d) => `سطر ${d.row}: ${d.message}`).join('\n');
   toast(msg, 'error');
 }
 
@@ -204,6 +250,84 @@ export function formData(form) {
   return o;
 }
 
+// ---- Money inputs: <input data-money> shows thousands separators while typing (1,250,000.50) ----
+// The box shows the commas, but el.value still reads the plain number ("1250000.50"), and setting
+// el.value = 1250 shows "1,250" — so page code and formData() work exactly as with type="number".
+const nativeValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+
+/** Plain number text from what was typed: Arabic digits → Latin, only digits and one dot, no commas. */
+export function parseMoneyText(s) {
+  const t = String(s ?? '')
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+    .replace(/٫/g, '.')
+    .replace(/[^\d.]/g, '');
+  const dot = t.indexOf('.');
+  return dot < 0 ? t : t.slice(0, dot + 1) + t.slice(dot + 1).replace(/\./g, '');
+}
+
+/** "1250000.5" → "1,250,000.5" (the decimals stay as typed). */
+function formatMoneyText(raw) {
+  const [int, dec] = raw.split('.');
+  const grouped = int.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return dec === undefined ? grouped : `${grouped}.${dec}`;
+}
+
+/** A text box has no built-in min/max check, so report them as a custom validity message. */
+function checkMoneyRange(el) {
+  const raw = el.value;
+  const n = Number(raw);
+  const min = el.getAttribute('min');
+  const max = el.getAttribute('max');
+  let msg = '';
+  if (raw !== '' && min !== null && n < Number(min)) msg = `القيمة يجب أن تكون ${num(min)} أو أكثر`;
+  else if (raw !== '' && max !== null && n > Number(max)) msg = `القيمة يجب ألا تتجاوز ${num(max)}`;
+  el.setCustomValidity(msg);
+}
+
+function enhanceMoneyInput(el) {
+  if (el._money) return;
+  el._money = true;
+  Object.defineProperty(el, 'value', {
+    configurable: true,
+    get() {
+      return parseMoneyText(nativeValue.get.call(this));
+    },
+    set(v) {
+      nativeValue.set.call(this, formatMoneyText(parseMoneyText(v)));
+      checkMoneyRange(this);
+    },
+  });
+  el.value = nativeValue.get.call(el); // format the initial value
+}
+
+/** Reformat while typing and keep the caret after the same digit. */
+function onMoneyInput(e) {
+  const el = e.target;
+  if (!el._money) return;
+  const shown = nativeValue.get.call(el);
+  const caret = el.selectionStart ?? shown.length;
+  const before = parseMoneyText(shown.slice(0, caret)).length;
+  el.value = shown;
+  const out = nativeValue.get.call(el);
+  let pos = 0;
+  for (let seen = 0; pos < out.length && seen < before; pos++) if (out[pos] !== ',') seen++;
+  el.setSelectionRange(pos, pos);
+}
+
+/** Turn every current and future <input data-money> into a comma-formatted money box. Call once at startup. */
+export function installMoneyInputs() {
+  const scan = (node) => {
+    if (node.matches?.('input[data-money]')) enhanceMoneyInput(node);
+    node.querySelectorAll?.('input[data-money]').forEach(enhanceMoneyInput);
+  };
+  scan(document.body);
+  new MutationObserver((list) => {
+    for (const m of list) m.addedNodes.forEach((n) => n.nodeType === 1 && scan(n));
+  }).observe(document.body, { childList: true, subtree: true });
+  document.addEventListener('input', onMoneyInput, true); // capture: format before page handlers read it
+}
+
 /** Disable the submit button while an async action runs. */
 export async function busy(btn, fn) {
   if (btn) btn.disabled = true;
@@ -265,6 +389,26 @@ function loadXlsx() {
     document.head.append(s);
   });
   return xlsxLib;
+}
+
+/**
+ * Build an Excel workbook with one right-to-left sheet. Strings stay text (so "0042" keeps its zeros)
+ * and numbers stay numbers (so Excel can sum them).
+ */
+export async function buildXlsx(sheetName, headers, rows, widths = []) {
+  const XLSX = await loadXlsx();
+  const ws = XLSX.utils.aoa_to_sheet([headers, ...rows.map((r) => r.map((v) => v ?? ''))]);
+  ws['!cols'] = headers.map((_, i) => ({ wch: widths[i] || 16 }));
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, sheetName.slice(0, 31));
+  wb.Workbook = { Views: [{ RTL: true }] };
+  return { XLSX, wb };
+}
+
+/** Download rows as a real .xlsx file. */
+export async function downloadXlsx(filename, sheetName, headers, rows, widths) {
+  const { XLSX, wb } = await buildXlsx(sheetName, headers, rows, widths);
+  XLSX.writeFile(wb, filename);
 }
 
 /** Read the first sheet of a .xlsx/.xls file, or a .csv file, as rows of trimmed strings. Dates become YYYY-MM-DD. */

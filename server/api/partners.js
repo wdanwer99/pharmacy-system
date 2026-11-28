@@ -4,6 +4,7 @@ const { bad, notFound, HttpError } = require('../http');
 const { transaction } = require('../db');
 const v = require('../validate');
 const { isAdmin, hideCosts } = require('../security');
+const { packSize } = require('./inventory');
 
 function register(router, { db, inventory }) {
   // ---------------- Customers ----------------
@@ -88,7 +89,7 @@ function register(router, { db, inventory }) {
     if (!rx) return null;
     rx.items = db
       .prepare(
-        `SELECT pi.*, m.name, m.sell_price, m.barcode,
+        `SELECT pi.*, m.name, m.sell_price, m.barcode, m.unit, m.pack_size, m.pack_price,
            COALESCE((SELECT SUM(b.quantity) FROM batches b WHERE b.medicine_id = m.id AND b.expiry_date >= ?), 0) AS stock
          FROM prescription_items pi JOIN medicines m ON m.id = pi.medicine_id WHERE pi.prescription_id = ? ORDER BY pi.id`
       )
@@ -203,11 +204,12 @@ function register(router, { db, inventory }) {
       .prepare(
         `SELECT s.*,
            (SELECT COUNT(*) FROM purchase_orders po WHERE po.supplier_id = s.id AND po.status != 'cancelled') AS orders_count,
-           (SELECT COALESCE(SUM(po.total),0) FROM purchase_orders po WHERE po.supplier_id = s.id AND po.status = 'received') AS received_total
+           (SELECT COALESCE(SUM(po.total),0) FROM purchase_orders po WHERE po.supplier_id = s.id AND po.status = 'received') AS received_total,
+           (SELECT COALESCE(ROUND(SUM(po.total - po.paid), 2),0) FROM purchase_orders po WHERE po.supplier_id = s.id AND po.status = 'received') AS balance
          FROM suppliers s ${all ? '' : 'WHERE s.active = 1'} ORDER BY s.name`
       )
       .all();
-    if (!isAdmin(user)) rows.forEach((r) => delete r.received_total);
+    if (!isAdmin(user)) rows.forEach((r) => (delete r.received_total, delete r.balance, delete r.next_payment_date));
     return rows;
   });
 
@@ -215,7 +217,10 @@ function register(router, { db, inventory }) {
     const s = db.prepare('SELECT * FROM suppliers WHERE id = ?').get(Number(params.id));
     if (!s) throw notFound('المورد غير موجود');
     s.orders = db.prepare('SELECT * FROM purchase_orders WHERE supplier_id = ? ORDER BY id DESC LIMIT 200').all(s.id);
-    if (!isAdmin(user)) s.orders.forEach((o) => delete o.total);
+    if (!isAdmin(user)) {
+      s.orders.forEach((o) => (delete o.total, delete o.paid));
+      delete s.next_payment_date;
+    }
     return s;
   });
 
@@ -252,8 +257,15 @@ function register(router, { db, inventory }) {
     if (!po) return null;
     po.items = db
       .prepare(
-        `SELECT i.*, m.name, m.barcode, m.unit FROM purchase_order_items i JOIN medicines m ON m.id = i.medicine_id
+        `SELECT i.*, m.name, m.barcode, m.unit, m.pack_size AS medicine_pack_size FROM purchase_order_items i JOIN medicines m ON m.id = i.medicine_id
          WHERE i.purchase_order_id = ? ORDER BY i.id`
+      )
+      .all(id);
+    po.payments = db
+      .prepare(
+        `SELECT sp.*, u.full_name AS user_name, sh.closed_at AS shift_closed_at FROM supplier_payments sp
+         JOIN users u ON u.id = sp.user_id LEFT JOIN shifts sh ON sh.id = sp.shift_id
+         WHERE sp.purchase_order_id = ? ORDER BY sp.id`
       )
       .all(id);
     return po;
@@ -263,6 +275,8 @@ function register(router, { db, inventory }) {
   function poFor(user, po) {
     if (po && !isAdmin(user)) {
       delete po.total;
+      delete po.paid;
+      delete po.payments;
       hideCosts(user, po.items);
     }
     return po;
@@ -280,14 +294,21 @@ function register(router, { db, inventory }) {
     return items;
   }
 
+  // Order lines are in boxes for medicines that have them: quantity = boxes, cost_price = per box, and
+  // pack_size = the strips in a box at the time the line was saved (sets it.pack_size for receiving).
   function savePOItems(poId, items) {
     db.prepare('DELETE FROM purchase_order_items WHERE purchase_order_id = ?').run(poId);
     const ins = db.prepare(
-      'INSERT INTO purchase_order_items (purchase_order_id, medicine_id, quantity, cost_price, batch_no, expiry_date) VALUES (?,?,?,?,?,?)'
+      `INSERT INTO purchase_order_items (purchase_order_id, medicine_id, quantity, cost_price, batch_no, expiry_date, pack_size)
+       VALUES (?,?,?,?,?,?,?)`
     );
+    const getMed = db.prepare('SELECT id, pack_size FROM medicines WHERE id = ?');
     let total = 0;
     for (const it of items) {
-      ins.run(poId, it.medicine_id, it.quantity, it.cost_price, it.batch_no, it.expiry_date);
+      const med = getMed.get(it.medicine_id);
+      if (!med) throw bad('أحد الأصناف غير موجود');
+      it.pack_size = packSize(med);
+      ins.run(poId, it.medicine_id, it.quantity, it.cost_price, it.batch_no, it.expiry_date, it.pack_size);
       total += it.quantity * it.cost_price;
     }
     db.prepare('UPDATE purchase_orders SET total = ? WHERE id = ?').run(v.round2(total), poId);
@@ -312,7 +333,7 @@ function register(router, { db, inventory }) {
          WHERE ${where.join(' AND ')} ORDER BY po.id DESC LIMIT 1000`
       )
       .all(p);
-    if (!isAdmin(user)) rows.forEach((r) => delete r.total);
+    if (!isAdmin(user)) rows.forEach((r) => (delete r.total, delete r.paid));
     return rows;
   });
 
@@ -393,18 +414,20 @@ function register(router, { db, inventory }) {
     return transaction(db, () => {
       savePOItems(po.id, items);
       for (const it of items) {
+        // Boxes become strips in stock, and the box price becomes a price per strip.
+        const per = it.pack_size;
         inventory.addBatch({
           medicine_id: it.medicine_id,
           batch_no: it.batch_no,
           expiry_date: it.expiry_date,
-          quantity: it.quantity,
-          cost_price: it.cost_price,
+          quantity: it.quantity * per,
+          cost_price: it.cost_price / per,
           purchase_order_id: po.id,
           user_id: user.id,
-          reason: `استلام أمر شراء رقم ${po.id}`,
+          reason: `استلام أمر شراء رقم ${po.id}${per > 1 ? ` (${it.quantity} علبة × ${per})` : ''}`,
         });
         if (updateSellPrice && it.cost_price > 0) {
-          db.prepare('UPDATE medicines SET cost_price = ? WHERE id = ?').run(it.cost_price, it.medicine_id);
+          db.prepare('UPDATE medicines SET cost_price = ? WHERE id = ?').run(it.cost_price / per, it.medicine_id);
         }
       }
       db.prepare(

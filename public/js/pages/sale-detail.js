@@ -1,5 +1,5 @@
 // Single invoice: items, reprint, return, record credit payment.
-import { GET, POST, html, $, num, moneyH, money, isAdmin, dateTime, PAYMENT_LABELS, confirmDialog, modal, busy, toast, formData } from '../core.js';
+import { GET, POST, html, $, num, moneyH, money, isAdmin, dateTime, PAYMENT_LABELS, RECEIPT_LABELS, confirmDialog, modal, busy, toast, formData, soldQtyText } from '../core.js';
 import { setHeader, refreshBadges } from '../main.js';
 import { printReceipt } from '../receipt.js';
 import { icon } from '../icons.js';
@@ -19,7 +19,7 @@ export default async function saleDetail(root, [id]) {
         <div class="card"><div class="table-wrap"><table class="tbl">
           <thead><tr><th>#</th><th>الصنف</th><th class="num">الكمية</th><th class="num">السعر</th><th class="num">المجموع</th>${isAdmin() ? html`<th class="num">التكلفة</th>` : ''}</tr></thead>
           <tbody>${s.items.map((i, n) => html`<tr><td>${n + 1}</td><td><a href="#/medicines/${i.medicine_id}">${i.name}</a></td>
-            <td class="num">${num(i.quantity)}</td><td class="num">${num(i.unit_price)}</td><td class="num"><b>${num(i.line_total)}</b></td>
+            <td class="num">${soldQtyText(i)}</td><td class="num">${num(i.unit_price)}</td><td class="num"><b>${num(i.line_total)}</b></td>
             ${isAdmin() ? html`<td class="num muted">${num(i.cost_total)}</td>` : ''}</tr>`)}</tbody>
         </table></div></div>
         <div class="card card-pad"><dl class="kv">
@@ -37,7 +37,14 @@ export default async function saleDetail(root, [id]) {
           ${isAdmin() ? html`<dt>الربح</dt><dd class="text-ok">${moneyH(s.total - s.cost_total)}</dd>` : ''}
           ${s.notes ? html`<dt>ملاحظات</dt><dd>${s.notes}</dd>` : ''}
         </dl></div>
-      </div>`;
+      </div>
+      ${s.payments.length ? html`<div class="card" style="margin-top:16px"><header><h3>سجل المبالغ المستلمة</h3></header>
+        <div class="table-wrap"><table class="tbl">
+          <thead><tr><th>التاريخ</th><th>الطريقة</th><th>رقم عملية بنكك</th><th>استلمها</th><th>البيان</th><th class="num">المبلغ</th></tr></thead>
+          <tbody>${s.payments.map((p) => html`<tr><td>${dateTime(p.created_at)}</td><td>${RECEIPT_LABELS[p.method] || p.method}</td><td>${p.bank_ref ? html`<b dir="ltr" style="letter-spacing:.15em">${p.bank_ref}</b>` : ''}</td><td>${p.user_name}</td>
+            <td>${p.note || (p.amount < 0 ? 'مرتجع' : 'عند البيع')}</td>
+            <td class="num ${p.amount < 0 ? 'text-danger' : ''}"><b>${num(p.amount)}</b></td></tr>`)}</tbody>
+        </table></div></div>` : ''}`;
 
     $('#print').addEventListener('click', () => printReceipt(s));
     $('#return')?.addEventListener('click', async () => {
@@ -45,8 +52,9 @@ export default async function saleDetail(root, [id]) {
         { danger: true, okText: 'إرجاع', input: 'سبب الإرجاع' });
       if (reason === false) return;
       await busy(null, async () => {
-        await POST(`/api/sales/${s.id}/return`, { reason });
-        toast('تم إرجاع الفاتورة');
+        const r = await POST(`/api/sales/${s.id}/return`, { reason });
+        const cashBack = -r.payments.filter((p) => p.amount < 0 && p.method === 'cash').reduce((a, p) => a + p.amount, 0);
+        toast(cashBack > 0 ? `تم إرجاع الفاتورة — أعِد للعميل ${money(cashBack)} نقداً من الدرج` : 'تم إرجاع الفاتورة', cashBack > 0 ? 'warn' : undefined);
         refreshBadges();
         render();
       });
@@ -55,9 +63,20 @@ export default async function saleDetail(root, [id]) {
       modal({
         title: 'تسجيل دفعة من العميل',
         body: html`<form id="pf"><p>المتبقي: <b>${money(due)}</b></p>
-          <label class="field"><span>المبلغ</span><input name="amount" type="number" min="1" max="${due}" step="any" value="${due}" required></label>
+          <label class="field"><span>المبلغ</span><input name="amount" type="text" inputmode="decimal" autocomplete="off" data-money min="1" max="${due}" value="${due}" required></label>
+          <label class="field"><span>طريقة الدفع</span><select name="method">
+            ${Object.entries(RECEIPT_LABELS).map(([k, l]) => html`<option value="${k}">${l}</option>`)}</select></label>
+          <label class="field hidden" id="bank-ref-field"><span>آخر 4 أرقام من عملية بنكك (اختياري)</span>
+            <input name="bank_ref" inputmode="numeric" maxlength="4" pattern="[0-9\u0660-\u0669]{4}" title="4 أرقام" dir="ltr" autocomplete="off" placeholder="مثال: 4821" style="letter-spacing:.2em"></label>
           <button class="btn primary">حفظ</button></form>`,
         onMount(r, close) {
+          const syncRef = () => {
+            const off = $('[name=method]', r).value !== 'bank';
+            $('#bank-ref-field', r).classList.toggle('hidden', off);
+            $('[name=bank_ref]', r).disabled = off; // a hidden box must not block the form
+          };
+          $('[name=method]', r).addEventListener('change', syncRef);
+          syncRef();
           $('#pf', r).addEventListener('submit', (e) => {
             e.preventDefault();
             busy(e.submitter, async () => {

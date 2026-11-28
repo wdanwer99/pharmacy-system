@@ -1,15 +1,12 @@
 // Point of sale: barcode scanning, cart, payment, receipt printing.
 import {
   GET, POST, html, $, $$, num, money, moneyH, modal, confirmDialog, showError, toast, busy, state,
-  PAYMENT_LABELS, dateOnly, isAdmin, ltr,
+  PAYMENT_LABELS, dateOnly, isAdmin, ltr, packOf, stockText, stripName, BOX, boxLabel, splitParts, canEditSalePrice,
 } from '../core.js';
 import { setHeader, refreshBadges } from '../main.js';
 import { medicinePicker, customerPicker, listenForScanner } from '../widgets.js';
 import { printReceipt } from '../receipt.js';
 import { icon } from '../icons.js';
-
-// Kept at module level so the cart survives switching pages.
-const cart = { items: [], customer: null, prescription: null, discount: 0, payment_method: 'cash', paid: '' };
 
 const lsGet = (k, d) => {
   try {
@@ -23,31 +20,150 @@ const lsSet = (k, v) => {
     localStorage.setItem(k, v);
   } catch {}
 };
+const lsDel = (k) => {
+  try {
+    localStorage.removeItem(k);
+  } catch {}
+};
+
+// The open cart is saved in this browser, one per user, so it survives switching pages, a refresh, a new tab
+// and closing the browser. Every POS tab of the same user shows the same cart: a change in one tab reaches
+// the others through the `storage` event. It is kept until the sale is completed or "بيع جديد" empties it.
+const emptyCart = () => ({
+  items: [], customer: null, prescription: null, discount: 0, payment_method: 'cash', paid: '', bank_ref: '', bank_amount: '',
+});
+const cart = emptyCart();
+const cartKey = () => `posCart:${state.user?.id ?? ''}`;
+const isBlankCart = () => !cart.items.length && !cart.customer && !cart.prescription;
+
+function saveCart() {
+  if (!state.user) return;
+  if (isBlankCart()) return lsDel(cartKey());
+  const data = {
+    ...cart,
+    items: cart.items.map((i) => ({ medicine: i.medicine, quantity: i.quantity, unit_price: i.unit_price, pack: !!i.pack })),
+    customer: cart.customer && { id: cart.customer.id, name: cart.customer.name },
+    prescription: cart.prescription && {
+      id: cart.prescription.id, doctor_name: cart.prescription.doctor_name,
+      customer_id: cart.prescription.customer_id, customer_name: cart.prescription.customer_name,
+    },
+  };
+  const text = JSON.stringify(data);
+  if (lsGet(cartKey(), null) !== text) lsSet(cartKey(), text);
+}
+
+/** Replace the cart with the one saved for the logged-in user (an empty cart if none or unreadable). */
+function loadCart() {
+  const fresh = emptyCart();
+  let d = null;
+  try {
+    d = JSON.parse(lsGet(cartKey(), 'null'));
+  } catch {}
+  if (d && typeof d === 'object') {
+    fresh.items = (Array.isArray(d.items) ? d.items : [])
+      .filter((i) => i && i.medicine && Number.isInteger(i.medicine.id) && Number(i.quantity) >= 1)
+      .map((i) => ({ medicine: i.medicine, quantity: Math.floor(Number(i.quantity)), unit_price: Number(i.unit_price) || 0, pack: !!i.pack }));
+    // Without permission to change prices (e.g. the admin removed it), lines go back to the list price.
+    if (!canEditSalePrice()) fresh.items.forEach((i) => (i.unit_price = listPrice(i.medicine, i.pack)));
+    if (d.customer && Number.isInteger(d.customer.id)) fresh.customer = d.customer;
+    if (d.prescription && Number.isInteger(d.prescription.id)) fresh.prescription = d.prescription;
+    if (PAYMENT_LABELS[d.payment_method]) fresh.payment_method = d.payment_method;
+    for (const k of ['discount', 'paid', 'bank_ref', 'bank_amount']) {
+      if (typeof d[k] === 'string' || typeof d[k] === 'number') fresh[k] = d[k];
+    }
+  }
+  Object.assign(cart, fresh);
+}
+
+function clearCart() {
+  Object.assign(cart, emptyCart());
+  saveCart();
+}
 
 const subtotal = () => Math.round(cart.items.reduce((a, i) => a + i.quantity * i.unit_price, 0) * 100) / 100;
 const discountValue = () => (isAdmin() ? Number(cart.discount) || 0 : 0);
 const total = () => Math.max(0, Math.round((subtotal() - discountValue()) * 100) / 100);
+// Split payment ("بنكك + نقداً"): the Bankak amount typed by the cashier, and the rest that is paid in cash.
+const isSplit = () => cart.payment_method === 'split';
+const bankAmount = () => (isSplit() ? Number(cart.bank_amount) || 0 : 0);
+const cashDue = () => Math.max(0, Math.round((total() - bankAmount()) * 100) / 100);
 
-function addMedicine(m, qty = 1) {
-  if (!(m.sell_price > 0)) {
-    toast(`لم يُحدد سعر بيع لـ "${m.name}" — حدده من صفحة الأدوية أولاً`, 'error');
+// A cart line sells whole boxes (`pack`, quantity in boxes, price per box) or strips / single units.
+// Stock is counted in strips and shared by the box line and the strip line of the same medicine.
+const perLine = (it) => (it.pack ? packOf(it.medicine) : 1);
+const listPrice = (m, pack) => (pack ? m.pack_price : m.sell_price);
+const lineUnit = (it) => (packOf(it.medicine) > 1 ? (it.pack ? BOX : stripName(it.medicine)) : '');
+/** Most of this line's unit that can still be sold, after the other lines of the same medicine. */
+function maxQty(it) {
+  const others = cart.items.filter((x) => x !== it && x.medicine.id === it.medicine.id).reduce((a, x) => a + x.quantity * perLine(x), 0);
+  return Math.max(0, Math.floor((it.medicine.stock - others) / perLine(it)));
+}
+const availableText = (it) => `${num(maxQty(it))} ${lineUnit(it)}`.trim();
+/** New medicines with boxes are added as a box when a whole box is in stock, otherwise as a strip. */
+const defaultPack = (m) => packOf(m) > 1 && m.pack_price > 0 && (m.stock >= packOf(m) || !(m.sell_price > 0));
+
+function addMedicine(m, qty = 1, pack = defaultPack(m)) {
+  if (!(listPrice(m, pack) > 0)) {
+    toast(`لم يُحدد ${pack ? 'سعر العلبة' : 'سعر بيع'} لـ "${m.name}" — حدده من صفحة الأدوية أولاً`, 'error');
     return;
   }
   if (m.stock <= 0) {
     toast(`"${m.name}" غير متوفر في المخزون`, 'error');
     return;
   }
-  const line = cart.items.find((i) => i.medicine.id === m.id);
-  if (line) {
-    if (line.quantity + qty > m.stock) toast(`الكمية المتوفرة من "${m.name}" هي ${m.stock} فقط`, 'error');
-    line.quantity = Math.min(line.quantity + qty, m.stock);
-    line.medicine = m;
-  } else {
-    cart.items.push({ medicine: m, quantity: Math.min(qty, m.stock), unit_price: m.sell_price });
+  // Follow a new list price, unless the admin typed a different price for the line.
+  for (const it of cart.items.filter((i) => i.medicine.id === m.id)) {
+    if (!canEditSalePrice() || it.unit_price === listPrice(it.medicine, it.pack)) it.unit_price = listPrice(m, it.pack);
+    it.medicine = m;
+  }
+  let line = cart.items.find((i) => i.medicine.id === m.id && i.pack === pack);
+  if (!line) {
+    line = { medicine: m, quantity: 0, unit_price: listPrice(m, pack), pack };
+    cart.items.push(line);
+  }
+  const max = maxQty(line);
+  if (line.quantity + qty > max) toast(`المتوفر من "${m.name}": ${availableText(line)} فقط`, 'error');
+  line.quantity = Math.min(line.quantity + qty, max);
+  if (!line.quantity) cart.items.splice(cart.items.indexOf(line), 1);
+}
+
+/** Sell a cart line by the box instead of the strip, or the other way round. */
+function switchUnit(i, pack) {
+  const it = cart.items[i];
+  if (!it || it.pack === pack) return;
+  const m = it.medicine;
+  if (!(listPrice(m, pack) > 0)) return toast(`لم يُحدد ${pack ? 'سعر العلبة' : 'سعر بيع'} لـ "${m.name}"`, 'error');
+  cart.items.splice(i, 1);
+  addMedicine(m, it.quantity, pack);
+  if (!cart.items.some((x) => x.medicine.id === m.id && x.pack === pack)) {
+    cart.items.splice(i, 0, it); // not even one box in stock: keep the line as it was
   }
 }
 
 export default async function pos(root) {
+  // Another tab (or an earlier visit) may have changed the saved cart: it is the one to continue.
+  loadCart();
+  // Every sale belongs to a cash-drawer shift: ask for the opening count before selling.
+  const { shift } = await GET('/api/shifts/current');
+  if (!shift) {
+    setHeader('نقطة البيع');
+    root.innerHTML = html`<form class="card" id="open-shift" style="max-width:460px;margin:30px auto">
+      <header><h3>افتح الوردية للبدء</h3></header>
+      <div class="card-pad">
+        <div class="alert-box">عدّ النقد الموجود في الدرج الآن (الفكّة) وأدخله، ثم ابدأ البيع. عند نهاية الوردية أغلقها من صفحة "الوردية والصندوق".</div>
+        <label class="field"><span>النقد الموجود في الدرج الآن</span><input name="opening_cash" type="text" inputmode="decimal" autocomplete="off" data-money min="0" value="0" required autofocus style="font-size:1.2rem"></label>
+        <button class="btn primary block">فتح الوردية وبدء البيع</button>
+      </div></form>`;
+    $('#open-shift', root).addEventListener('submit', (e) => {
+      e.preventDefault();
+      busy(e.submitter, async () => {
+        await POST('/api/shifts/open', { opening_cash: e.target.opening_cash.value });
+        toast('تم فتح الوردية');
+        window.dispatchEvent(new HashChangeEvent('hashchange')); // reload this page as the POS
+      });
+    });
+    return;
+  }
   setHeader('نقطة البيع', html`<button class="btn" id="new-sale">${icon('plus')} بيع جديد</button>
     <button class="btn" id="load-rx">${icon('rx')} صرف وصفة</button>`);
 
@@ -88,6 +204,51 @@ export default async function pos(root) {
     }
   }
 
+  // Keep the cart on the current list prices and stock: the admin may change a price while an item is in
+  // the cart. Returns the notices shown (empty when nothing changed).
+  async function syncPrices() {
+    if (!cart.items.length) return [];
+    let rows;
+    try {
+      rows = await GET('/api/medicines/prices?ids=' + cart.items.map((i) => i.medicine.id).join(','));
+    } catch {
+      return []; // the server checks the prices again at checkout
+    }
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    const notes = [];
+    cart.items = cart.items.filter((it) => {
+      const r = byId.get(it.medicine.id);
+      const now = r && listPrice(r, it.pack);
+      if (!r || !r.active || !(now > 0) || (it.pack && packOf(r) === 1)) {
+        notes.push(`أُزيل "${it.medicine.name}"${it.pack ? ` (${BOX})` : ''} من السلة: لم يعد متاحاً للبيع`);
+        return false;
+      }
+      const old = listPrice(it.medicine, it.pack);
+      if (now !== old) {
+        if (!canEditSalePrice() || it.unit_price === old) it.unit_price = now;
+        notes.push(`تغيّر سعر "${r.name}"${lineUnit(it) ? ` (${lineUnit(it)})` : ''} من ${num(old)} إلى ${num(now)}`);
+      }
+      it.medicine = { ...it.medicine, sell_price: r.sell_price, pack_price: r.pack_price, pack_size: r.pack_size, stock: r.stock };
+      return true;
+    });
+    // Stock after the price pass, so the box and strip lines of a medicine share the new stock.
+    for (const it of [...cart.items]) {
+      const max = maxQty(it);
+      if (max <= 0) {
+        notes.push(`أُزيل "${it.medicine.name}"${lineUnit(it) ? ` (${lineUnit(it)})` : ''} من السلة: الكمية غير متوفرة`);
+        cart.items.splice(cart.items.indexOf(it), 1);
+      } else if (it.quantity > max) {
+        it.quantity = max;
+        notes.push(`الكمية المتوفرة من "${it.medicine.name}" أصبحت ${availableText(it)}`);
+      }
+    }
+    if (notes.length && alive) {
+      renderCart();
+      toast(notes.join('\n'), 'warn');
+    }
+    return notes;
+  }
+
   function renderCart() {
     const body = $('#cart-body', root);
     body.innerHTML = cart.items.length
@@ -97,15 +258,21 @@ export default async function pos(root) {
               <td>${i + 1}</td>
               <td><b>${it.medicine.name}</b>
                 ${it.medicine.requires_prescription ? html` <span class="badge warn">بوصفة</span>` : ''}
-                <div class="muted"><small>${it.medicine.generic_name || ''} ${it.medicine.nearest_expiry ? html`· ينتهي ${ltr(it.medicine.nearest_expiry)}` : ''}</small></div></td>
-              <td>${num(it.medicine.stock)}</td>
+                <div class="muted"><small>${it.medicine.generic_name || ''} ${it.medicine.nearest_expiry ? html`· ينتهي ${ltr(it.medicine.nearest_expiry)}` : ''}</small></div>
+                ${packOf(it.medicine) > 1
+                  ? html`<div class="seg unit-switch" role="group" aria-label="البيع بالعلبة أو بال${stripName(it.medicine)}">
+                      <button type="button" class="${it.pack ? 'active' : ''}" data-unit="${i}" data-pack="1">${boxLabel(it.medicine)}</button>
+                      <button type="button" class="${it.pack ? '' : 'active'}" data-unit="${i}" data-pack="0">${stripName(it.medicine)}</button></div>`
+                  : ''}</td>
+              <td>${stockText(it.medicine.stock, it.medicine)}</td>
               <td><div class="qty">
                 <button type="button" data-dec="${i}" aria-label="إنقاص">−</button>
-                <input type="number" min="1" max="${it.medicine.stock}" value="${it.quantity}" data-qty="${i}">
-                <button type="button" data-inc="${i}" aria-label="زيادة">+</button></div></td>
-              <td>${isAdmin()
-                ? html`<input class="price-input" type="number" min="0" step="any" value="${it.unit_price}" data-price="${i}">`
-                : num(it.unit_price)}</td>
+                <input type="number" min="1" max="${maxQty(it)}" value="${it.quantity}" data-qty="${i}">
+                <button type="button" data-inc="${i}" aria-label="زيادة">+</button></div>
+                ${lineUnit(it) ? html`<small class="muted">${lineUnit(it)}</small>` : ''}</td>
+              <td>${canEditSalePrice()
+                ? html`<input class="price-input" type="text" inputmode="decimal" autocomplete="off" data-money min="0" value="${it.unit_price}" data-price="${i}">`
+                : num(it.unit_price)}${lineUnit(it) ? html`<small class="muted"> / ${lineUnit(it)}</small>` : ''}</td>
               <td class="num"><b>${num(it.quantity * it.unit_price)}</b></td>
               <td><button class="icon-btn" data-del="${i}" title="حذف">${icon('trash', 18)}</button></td>
             </tr>`
@@ -117,9 +284,6 @@ export default async function pos(root) {
 
   function renderSide() {
     const side = $('#pos-side', root);
-    const t = total();
-    const paid = cart.paid === '' ? null : Number(cart.paid);
-    const change = paid == null ? null : Math.round((paid - t) * 100) / 100;
     side.innerHTML = html`
       <div class="field"><span>العميل</span>
         ${cart.customer
@@ -134,19 +298,22 @@ export default async function pos(root) {
       <div class="pos-lines"><span>عدد الأصناف</span><b>${cart.items.length}</b></div>
       <div class="pos-lines"><span>المجموع</span><b>${moneyH(subtotal())}</b></div>
       ${isAdmin() ? html`<label class="field" style="margin:6px 0"><span>الخصم</span>
-        <input type="number" min="0" step="any" id="discount" value="${cart.discount || ''}" placeholder="0"></label>` : ''}
+        <input type="text" inputmode="decimal" autocomplete="off" data-money min="0" id="discount" value="${cart.discount || ''}" placeholder="0"></label>` : ''}
       <div class="muted" style="text-align:center">الإجمالي</div>
-      <div class="pos-total">${money(t)}</div>
+      <div class="pos-total" id="pos-total"></div>
       <div class="pay-methods">
         ${Object.entries(PAYMENT_LABELS).map(
           ([k, label]) => html`<label><input type="radio" name="pm" value="${k}" ${cart.payment_method === k ? 'checked' : ''}>${label}</label>`
         )}
       </div>
-      <label class="field"><span>${cart.payment_method === 'credit' ? 'المدفوع الآن (اختياري)' : 'المبلغ المدفوع'}</span>
-        <input type="number" min="0" step="any" id="paid" value="${cart.paid}" placeholder="${t}" style="font-size:1.2rem"></label>
-      ${cart.payment_method === 'cash' && change != null
-        ? html`<div class="pos-change ${change < 0 ? 'neg' : ''}">${change < 0 ? `المبلغ ناقص: ${money(-change)}` : `الباقي للعميل: ${money(change)}`}</div>`
-        : ''}
+      ${isSplit() ? html`<label class="field"><span>المبلغ المحوّل ببنكك *</span>
+        <input type="text" inputmode="decimal" autocomplete="off" data-money min="0" id="bank-amount" value="${cart.bank_amount}" placeholder="مثال: 5000" style="font-size:1.2rem"></label>` : ''}
+      ${cart.payment_method === 'bank' || isSplit() ? html`<label class="field"><span>آخر 4 أرقام من عملية بنكك (اختياري)</span>
+        <input id="bank-ref" inputmode="numeric" maxlength="4" dir="ltr" autocomplete="off" value="${cart.bank_ref || ''}" placeholder="مثال: 4821" style="letter-spacing:.2em;font-size:1.1rem"></label>` : ''}
+      ${isSplit() ? html`<div class="pos-lines" id="split-cash"></div>` : ''}
+      <label class="field"><span>${cart.payment_method === 'credit' ? 'المدفوع الآن (اختياري)' : isSplit() ? 'النقد المستلم من العميل' : 'المبلغ المدفوع'}</span>
+        <input type="text" inputmode="decimal" autocomplete="off" data-money min="0" id="paid" value="${cart.paid}" style="font-size:1.2rem"></label>
+      <div id="pos-change"></div>
       <button class="btn primary lg block" id="checkout" ${cart.items.length ? '' : 'disabled'}>إتمام البيع (F9)</button>
       <label class="check" style="margin-top:10px"><input type="checkbox" id="auto-print" ${lsGet('autoPrint', '1') === '1' ? 'checked' : ''}> طباعة الفاتورة تلقائياً</label>`;
 
@@ -155,6 +322,30 @@ export default async function pos(root) {
       cart.customer = c;
       renderSide();
     });
+    renderTotals();
+  }
+
+  // The figures that depend on the discount / paid boxes. Updated in place while typing: rebuilding
+  // the panel would replace the box being typed in and throw the cursor back to the start.
+  function renderTotals() {
+    saveCart(); // every change to the cart or the payment boxes ends up here
+    const t = total();
+    const due = cashDue();
+    const paid = cart.paid === '' ? null : Number(cart.paid);
+    const change = paid == null ? null : Math.round((paid - due) * 100) / 100;
+    $('#pos-total', root).textContent = money(t);
+    $('#paid', root).placeholder = due;
+    const split = $('#split-cash', root);
+    if (split) {
+      const b = bankAmount();
+      split.innerHTML = b > 0 && b < t
+        ? html`<span>الباقي نقداً</span><b>${moneyH(due)}</b>`
+        : html`<span class="text-danger">${b >= t && b > 0 ? 'مبلغ بنكك يغطي الإجمالي — اختر "تحويل بنكي"' : 'أدخل المبلغ المحوّل ببنكك'}</span>`;
+    }
+    $('#pos-change', root).innerHTML =
+      (cart.payment_method === 'cash' || isSplit()) && change != null
+        ? html`<div class="pos-change ${change < 0 ? 'neg' : ''}">${change < 0 ? `المبلغ ناقص: ${money(-change)}` : `الباقي للعميل: ${money(change)}`}</div>`
+        : '';
   }
 
   // ----- Events -----
@@ -163,10 +354,11 @@ export default async function pos(root) {
     if (!t) return;
     const d = t.dataset;
     if (d.del !== undefined) cart.items.splice(Number(d.del), 1);
+    else if (d.unit !== undefined) switchUnit(Number(d.unit), d.pack === '1');
     else if (d.inc !== undefined) {
       const it = cart.items[Number(d.inc)];
-      if (it.quantity < it.medicine.stock) it.quantity++;
-      else toast(`الكمية المتوفرة ${it.medicine.stock} فقط`, 'error');
+      if (it.quantity < maxQty(it)) it.quantity++;
+      else toast(`الكمية المتوفرة ${availableText(it)} فقط`, 'error');
     } else if (d.dec !== undefined) {
       const it = cart.items[Number(d.dec)];
       if (it.quantity > 1) it.quantity--;
@@ -183,9 +375,9 @@ export default async function pos(root) {
     if (el.dataset.qty !== undefined) {
       const it = cart.items[Number(el.dataset.qty)];
       let q = Math.floor(Number(el.value)) || 1;
-      if (q > it.medicine.stock) {
-        toast(`الكمية المتوفرة ${it.medicine.stock} فقط`, 'error');
-        q = it.medicine.stock;
+      if (q > maxQty(it)) {
+        toast(`الكمية المتوفرة ${availableText(it)} فقط`, 'error');
+        q = maxQty(it);
       }
       it.quantity = Math.max(1, q);
       renderCart();
@@ -200,21 +392,19 @@ export default async function pos(root) {
 
   root.addEventListener('input', (e) => {
     const el = e.target;
-    if (el.id === 'discount' || el.id === 'paid') {
+    if (el.id === 'discount' || el.id === 'paid' || el.id === 'bank-amount') {
       if (el.id === 'discount') cart.discount = el.value;
+      else if (el.id === 'bank-amount') cart.bank_amount = el.value;
       else cart.paid = el.value;
-      const pos = el.selectionStart;
-      renderSide();
-      const again = $('#' + el.id, root);
-      again.focus();
-      try {
-        again.setSelectionRange(pos, pos);
-      } catch {}
+      renderTotals();
+    } else if (el.id === 'bank-ref') {
+      cart.bank_ref = el.value.trim();
+      saveCart();
     }
   });
 
   root.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && (e.target.id === 'paid' || e.target.id === 'discount')) {
+    if (e.key === 'Enter' && ['paid', 'discount', 'bank-ref', 'bank-amount'].includes(e.target.id)) {
       e.preventDefault();
       checkout($('#checkout', root));
     }
@@ -264,13 +454,21 @@ export default async function pos(root) {
             const rx = await GET('/api/prescriptions/' + b.dataset.rx);
             cart.items = [];
             const missing = [];
+            // Prescription quantities are strips; a whole number of boxes goes in the cart as boxes.
             for (const it of rx.items) {
               const m = await GET('/api/medicines/' + it.medicine_id);
-              if (!(m.sell_price > 0)) missing.push(`${m.name} (بدون سعر بيع)`);
-              else if (m.stock <= 0) missing.push(m.name);
+              const n = packOf(m);
+              const pack = n > 1 && it.quantity % n === 0 && m.pack_price > 0 && (m.stock >= it.quantity || !(m.sell_price > 0));
+              const qty = pack ? it.quantity / n : it.quantity;
+              if (!(listPrice(m, pack) > 0)) missing.push(`${m.name} (بدون سعر بيع)`);
+              else if (m.stock < (pack ? n : 1)) missing.push(m.name);
               else {
-                if (m.stock < it.quantity) missing.push(`${m.name} (المتوفر ${m.stock} من ${it.quantity})`);
-                cart.items.push({ medicine: m, quantity: Math.min(it.quantity, m.stock), unit_price: m.sell_price });
+                const line = { medicine: m, quantity: qty, unit_price: listPrice(m, pack), pack };
+                cart.items.push(line);
+                if (maxQty(line) < qty) {
+                  missing.push(`${m.name} (المتوفر ${stockText(m.stock, m)} من ${stockText(it.quantity, m)})`);
+                  line.quantity = maxQty(line);
+                }
               }
             }
             cart.prescription = rx;
@@ -291,32 +489,64 @@ export default async function pos(root) {
     const t = total();
     if (discountValue() > subtotal()) return toast('الخصم أكبر من المجموع', 'error');
     if (cart.payment_method === 'cash' && cart.paid !== '' && Number(cart.paid) < t) return toast('المبلغ المدفوع أقل من الإجمالي', 'error');
+    if (isSplit()) {
+      const b = bankAmount();
+      if (!(b > 0) || b >= t) {
+        $('#bank-amount', root)?.focus();
+        return toast(b >= t ? 'مبلغ بنكك يغطي الإجمالي — اختر "تحويل بنكي"' : 'أدخل المبلغ المحوّل ببنكك', 'error');
+      }
+      if (cart.paid !== '' && Number(cart.paid) < cashDue()) return toast(`النقد المستلم أقل من الباقي (${money(cashDue())})`, 'error');
+    }
     if (cart.payment_method === 'credit' && !cart.customer) return toast('البيع الآجل يتطلب اختيار عميل', 'error');
-    const needRx = cart.items.filter((i) => i.medicine.requires_prescription);
+    const bankRef = cart.payment_method === 'bank' || isSplit() ? cart.bank_ref : '';
+    if (bankRef && !/^[0-9\u0660-\u0669]{4}$/.test(bankRef)) {
+      $('#bank-ref', root)?.focus();
+      return toast('رقم عملية بنكك يجب أن يكون آخر 4 أرقام فقط (أو اتركه فارغاً)', 'error');
+    }
+    const needRx = [...new Set(cart.items.filter((i) => i.medicine.requires_prescription).map((i) => i.medicine.name))];
     let rxConfirmed = false;
     if (needRx.length && !cart.prescription) {
       const ok = await confirmDialog(
-        `الأصناف التالية تتطلب وصفة طبية:\n${needRx.map((i) => '• ' + i.medicine.name).join('\n')}\n\nهل تأكدت من وجود وصفة؟`,
+        `الأصناف التالية تتطلب وصفة طبية:\n${needRx.map((name) => '• ' + name).join('\n')}\n\nهل تأكدت من وجود وصفة؟`,
         { okText: 'نعم، متابعة البيع' }
       );
       if (!ok) return;
       rxConfirmed = true; // recorded on the invoice by the server
     }
     await busy(btn, async () => {
-      const sale = await POST('/api/sales', {
-        items: cart.items.map((i) => ({ medicine_id: i.medicine.id, quantity: i.quantity, unit_price: i.unit_price })),
-        customer_id: cart.customer?.id,
-        prescription_id: cart.prescription?.id,
-        rx_confirmed: rxConfirmed,
-        discount: isAdmin() ? Number(cart.discount) || 0 : 0,
-        payment_method: cart.payment_method,
-        paid: cart.paid === '' ? (cart.payment_method === 'credit' ? 0 : t) : Number(cart.paid),
-      });
-      Object.assign(cart, { items: [], customer: null, prescription: null, discount: 0, payment_method: 'cash', paid: '' });
+      // A price changed since the item was added: show the new total and let the cashier confirm it first.
+      if ((await syncPrices()).length) return;
+      let sale;
+      try {
+        sale = await postSale(rxConfirmed, bankRef, t);
+      } catch (err) {
+        // The price changed in the moment between the check above and the sale.
+        if (err.status === 409 && err.details?.some((d) => d.medicine_id) && (await syncPrices()).length) return;
+        throw err;
+      }
+      clearCart();
       renderCart();
       refreshBadges();
       if (lsGet('autoPrint', '1') === '1') printReceipt(sale);
       done(sale);
+    });
+  }
+
+  // `list_price` is the price this screen showed; the server refuses the sale if it is no longer current.
+  function postSale(rxConfirmed, bankRef, t) {
+    return POST('/api/sales', {
+      items: cart.items.map((i) => ({
+        medicine_id: i.medicine.id, quantity: i.quantity, pack: !!i.pack, unit_price: i.unit_price,
+        list_price: listPrice(i.medicine, i.pack),
+      })),
+      customer_id: cart.customer?.id,
+      prescription_id: cart.prescription?.id,
+      rx_confirmed: rxConfirmed,
+      bank_ref: bankRef,
+      discount: isAdmin() ? Number(cart.discount) || 0 : 0,
+      payment_method: cart.payment_method,
+      bank_amount: isSplit() ? bankAmount() : undefined,
+      paid: cart.paid === '' ? (cart.payment_method === 'credit' ? 0 : cashDue()) : Number(cart.paid),
     });
   }
 
@@ -325,6 +555,7 @@ export default async function pos(root) {
       title: `تم البيع — فاتورة رقم ${sale.invoice_no}`,
       body: html`<div style="text-align:center">
         <div class="muted">الإجمالي</div><div class="pos-total">${money(sale.total)}</div>
+        ${sale.payment_method === 'split' ? html`<div class="muted">ببنكك ${money(splitParts(sale).bank)} · نقداً ${money(splitParts(sale).cash)}</div>` : ''}
         ${sale.change_due > 0 ? html`<div class="pos-change">الباقي للعميل: ${money(sale.change_due)}</div>` : ''}
         ${sale.total - sale.paid > 0 ? html`<div class="pos-change neg">متبقي على العميل: ${money(sale.total - sale.paid)}</div>` : ''}
       </div>`,
@@ -344,7 +575,7 @@ export default async function pos(root) {
 
   $('#new-sale').addEventListener('click', async () => {
     if (cart.items.length && !(await confirmDialog('سيتم إفراغ السلة الحالية. متابعة؟'))) return;
-    Object.assign(cart, { items: [], customer: null, prescription: null, discount: 0, payment_method: 'cash', paid: '' });
+    clearCart();
     renderCart();
     search.focus();
   });
@@ -363,9 +594,30 @@ export default async function pos(root) {
   };
   document.addEventListener('keydown', onKey);
 
+  // Pick up price changes: when coming back to this page (the cart survives page switches),
+  // when the window regains focus, and every 20 seconds while the cart has items.
+  let alive = true;
+  const onFocus = () => syncPrices();
+  window.addEventListener('focus', onFocus);
+  // The same user changed the cart in another tab: show that cart here too.
+  const onStorage = (e) => {
+    if (e.key !== cartKey()) return;
+    loadCart();
+    renderCart();
+  };
+  window.addEventListener('storage', onStorage);
+  const timer = setInterval(() => {
+    if (cart.items.length && document.visibilityState === 'visible') syncPrices();
+  }, 20000);
+
   renderCart();
   search.focus();
+  syncPrices();
   return () => {
+    alive = false;
+    clearInterval(timer);
+    window.removeEventListener('focus', onFocus);
+    window.removeEventListener('storage', onStorage);
     stopScanner();
     document.removeEventListener('keydown', onKey);
   };

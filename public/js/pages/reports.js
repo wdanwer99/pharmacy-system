@@ -1,5 +1,5 @@
 // Reports (admin): sales & profit by day, top medicines, payment methods, inventory value.
-import { GET, html, $, num, moneyH, qs, today, empty, PAYMENT_LABELS, downloadCsv, showError, state } from '../core.js';
+import { GET, html, $, num, moneyH, qs, today, empty, PAYMENT_LABELS, RECEIPT_LABELS, PAYOUT_LABELS, downloadCsv, showError, state } from '../core.js';
 import { setHeader } from '../main.js';
 import { statCard } from '../widgets.js';
 import { icon } from '../icons.js';
@@ -20,15 +20,19 @@ export default async function reports(root) {
     const from = $('#from').value;
     const to = $('#to').value;
     try {
-      const [r, inv] = await Promise.all([GET('/api/reports/sales' + qs({ from, to })), GET('/api/reports/inventory')]);
+      const [r, inv, fin] = await Promise.all([
+        GET('/api/reports/sales' + qs({ from, to })), GET('/api/reports/inventory'), GET('/api/reports/finance' + qs({ from, to })),
+      ]);
       data = r;
-      paint(r, inv);
+      paint(r, inv, fin);
     } catch (err) {
       showError(err);
     }
   }
 
-  function paint(r, inv) {
+  function paint(r, inv, fin) {
+    const pf = fin.profit;
+    const cf = fin.cash_flow;
     const t = r.totals;
     const margin = t.revenue ? Math.round((t.profit / t.revenue) * 1000) / 10 : 0;
     $('#out').innerHTML = html`
@@ -43,6 +47,32 @@ export default async function reports(root) {
         ${statCard('المشتريات المستلمة', moneyH(r.purchases.total), { sub: `${r.purchases.count} أمر شراء` })}
         ${statCard('التالف والمُتلف (بالتكلفة)', moneyH(r.losses.value), { tone: r.losses.value > 0 ? 'danger' : '', sub: `${num(r.losses.quantity)} وحدة` })}
       </div>
+      <div class="cards c3" style="margin-bottom:16px">
+        <div class="card"><header><h3>صافي الربح</h3></header><div class="card-pad"><dl class="kv">
+          <dt>إجمالي الربح من المبيعات</dt><dd>${moneyH(pf.gross_profit)}</dd>
+          <dt>− المصروفات</dt><dd>${moneyH(pf.expenses)}</dd>
+          <dt>− التالف والمُتلف</dt><dd>${moneyH(pf.stock_losses)}</dd>
+          <dt><b>صافي الربح</b></dt><dd class="${pf.net_profit < 0 ? 'text-danger' : 'text-ok'}" style="font-size:1.2rem">${moneyH(pf.net_profit)}</dd></dl>
+          <p class="muted" style="margin-bottom:0"><small>الربح يُحسب عند البيع حتى لو لم يُحصَّل المبلغ بعد (البيع الآجل).</small></p></div></div>
+        <div class="card"><header><h3>حركة النقد (الداخل والخارج)</h3></header><div class="card-pad"><dl class="kv">
+          ${cf.receipts.map((x) => html`<dt>مستلم — ${RECEIPT_LABELS[x.method] || x.method}</dt><dd>${moneyH(x.net)}</dd>`)}
+          <dt>إجمالي المستلم من العملاء</dt><dd>${moneyH(cf.money_in)}</dd>
+          <dt>− مدفوع للموردين</dt><dd>${moneyH(cf.supplier_paid)}</dd>
+          <dt>− المصروفات</dt><dd>${moneyH(cf.expenses)}</dd>
+          <dt><b>صافي حركة النقد</b></dt><dd class="${cf.net < 0 ? 'text-danger' : 'text-ok'}" style="font-size:1.2rem">${moneyH(cf.net)}</dd></dl>
+          ${cf.supplier_by_method.length ? html`<p class="muted" style="margin-bottom:0"><small>مدفوعات الموردين: ${cf.supplier_by_method.map((x) => `${PAYOUT_LABELS[x.method] || x.method} ${num(x.total)}`).join(' · ')}</small></p>` : ''}</div></div>
+        <div class="card"><header><h3>الديون والصندوق</h3></header><div class="card-pad"><dl class="kv">
+          <dt>ديون على العملاء (الآن)</dt><dd class="${fin.receivables > 0 ? 'text-warn' : ''}">${moneyH(fin.receivables)}</dd>
+          <dt>مستحق للموردين (الآن)</dt><dd class="${fin.payables > 0 ? 'text-danger' : ''}">${moneyH(fin.payables)}</dd>
+          <dt>ورديات مغلقة في الفترة</dt><dd>${num(fin.shifts.count)}</dd>
+          <dt>عجز الصندوق</dt><dd class="${fin.shifts.shortage > 0 ? 'text-danger' : ''}">${moneyH(fin.shifts.shortage)}</dd>
+          <dt>زيادة الصندوق</dt><dd>${moneyH(fin.shifts.surplus)}</dd></dl>
+          <p style="margin-bottom:0"><a href="#/shift">سجل الورديات</a> · <a href="#/expenses">المصروفات</a> · <a href="#/suppliers">الموردون</a></p></div></div>
+      </div>
+      ${fin.expenses_by_category.length ? html`<div class="card" style="margin-bottom:16px"><header><h3>المصروفات حسب البند</h3></header><div class="table-wrap"><table class="tbl">
+        <thead><tr><th>البند</th><th class="num">عدد المرات</th><th class="num">المبلغ</th></tr></thead>
+        <tbody>${fin.expenses_by_category.map((c) => html`<tr><td>${c.category}</td><td class="num">${c.count}</td><td class="num">${num(c.total)}</td></tr>`)}</tbody>
+        <tfoot><tr><td colspan="2">المجموع</td><td class="num">${num(pf.expenses)}</td></tr></tfoot></table></div></div>` : ''}
       <div class="cards c2">
         <div class="card"><header><h3>المبيعات اليومية</h3></header><div class="table-wrap"><table class="tbl">
           <thead><tr><th>اليوم</th><th class="num">الفواتير</th><th class="num">المبيعات</th><th class="num">التكلفة</th><th class="num">الربح</th></tr></thead>

@@ -3,6 +3,7 @@ const path = require('node:path');
 const { bad, notFound } = require('../http');
 const v = require('../validate');
 const backup = require('../backup');
+const cash = require('../cash');
 
 function register(router, { db, config }) {
   const range = (query) => {
@@ -35,6 +36,7 @@ function register(router, { db, config }) {
         .get(today).n,
       pending_prescriptions: db.prepare("SELECT COUNT(*) AS n FROM prescriptions WHERE status = 'pending'").get().n,
       open_orders: db.prepare("SELECT COUNT(*) AS n FROM purchase_orders WHERE status IN ('draft','ordered')").get().n,
+      order_needs: db.prepare("SELECT COUNT(*) AS n FROM order_needs WHERE status = 'open'").get().n,
       medicines: db.prepare('SELECT COUNT(*) AS n FROM medicines WHERE active = 1').get().n,
     };
     const week = db
@@ -51,7 +53,16 @@ function register(router, { db, config }) {
       )
       .all({ all: user.role === 'admin' ? 1 : 0, uid: user.id });
     const result = { today: { count: t.count, revenue: t.revenue }, counts, week, recent, expiry_alert_days: days };
-    if (user.role === 'admin') result.today.profit = v.round2(t.profit);
+    result.shift_open = !!cash.currentShift(db);
+    if (user.role === 'admin') {
+      result.today.profit = v.round2(t.profit);
+      result.receivables = v.round2(
+        db.prepare("SELECT COALESCE(SUM(total - paid), 0) AS v FROM sales WHERE status = 'completed' AND total - paid > 0.005").get().v
+      );
+      result.payables = v.round2(
+        db.prepare("SELECT COALESCE(SUM(total - paid), 0) AS v FROM purchase_orders WHERE status = 'received' AND total - paid > 0.005").get().v
+      );
+    }
     return result;
   });
 

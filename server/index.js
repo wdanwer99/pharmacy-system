@@ -16,9 +16,23 @@ if (major < 22 || (major === 22 && minor < 13)) {
 
 const ROOT = path.join(__dirname, '..');
 const PORT = Number(process.env.PORT) || 3000;
-// Only this computer can connect by default. The connection is plain HTTP (no encryption), so
-// set HOST=0.0.0.0 only if other devices on a trusted, private network really need access.
-const HOST = process.env.HOST || '127.0.0.1';
+// By default: this computer, plus this computer's Tailscale address if Tailscale is running, so the
+// owner's own phone can connect over the encrypted private Tailscale network (never the local Wi-Fi).
+// HOST overrides this and may list several addresses separated by commas, e.g. "127.0.0.1,100.x.y.z".
+function tailscaleAddresses() {
+  const found = [];
+  for (const [name, list] of Object.entries(os.networkInterfaces())) {
+    if (!/tailscale|utun/i.test(name)) continue;
+    for (const a of list || []) {
+      const [o1, o2] = a.address.split('.').map(Number);
+      if (a.family === 'IPv4' && o1 === 100 && o2 >= 64 && o2 <= 127) found.push(a.address); // 100.64.0.0/10
+    }
+  }
+  return found;
+}
+const HOSTS = process.env.HOST
+  ? process.env.HOST.split(',').map((h) => h.trim()).filter(Boolean)
+  : ['127.0.0.1', ...tailscaleAddresses()];
 const DB_FILE = process.env.DB_FILE || path.join(ROOT, 'data', 'pharmacy.db');
 const BACKUP_DIR = process.env.BACKUP_DIR || path.join(ROOT, 'backups');
 
@@ -37,28 +51,43 @@ function autoBackup() {
 autoBackup();
 setInterval(autoBackup, 12 * 60 * 60 * 1000).unref();
 
-const server = http.createServer((req, res) => {
+function onRequest(req, res) {
   handler(req, res).catch((err) => {
     console.error(err);
     if (!res.headersSent) res.writeHead(500);
     res.end();
   });
+}
+
+const isLoopback = (h) => h === '127.0.0.1' || h === 'localhost' || h === '::1';
+const servers = HOSTS.map((host) => {
+  const server = http.createServer(onRequest);
+  server.on('error', (err) => {
+    if (err.code === 'EADDRINUSE') {
+      console.error(`المنفذ ${PORT} مستخدم — ربما النظام يعمل بالفعل. افتح المتصفح على http://localhost:${PORT}`);
+    } else if (err.code === 'EADDRNOTAVAIL') {
+      console.error(`العنوان ${host} غير متاح على هذا الجهاز (هل Tailscale يعمل؟)`);
+      console.error(`Address ${host} is not available on this computer (is Tailscale running?)`);
+    } else console.error(err);
+    process.exit(1);
+  });
+  server.listen(PORT, host);
+  return server;
 });
 
-server.on('error', (err) => {
-  if (err.code === 'EADDRINUSE') {
-    console.error(`المنفذ ${PORT} مستخدم — ربما النظام يعمل بالفعل. افتح المتصفح على http://localhost:${PORT}`);
-  } else console.error(err);
-  process.exit(1);
-});
-
-server.listen(PORT, HOST, () => {
+Promise.all(servers.map((s) => new Promise((r) => s.once('listening', r)))).then(() => {
   console.log('==============================================');
   console.log('  نظام إدارة الصيدلية يعمل الآن');
   console.log(`  على هذا الجهاز:  http://localhost:${PORT}`);
-  for (const list of Object.values(os.networkInterfaces())) {
-    for (const a of list || []) {
-      if (a.family === 'IPv4' && !a.internal && HOST === '0.0.0.0') console.log(`  من جهاز آخر في الشبكة: http://${a.address}:${PORT}`);
+  for (const host of HOSTS) {
+    if (host === '0.0.0.0') {
+      for (const list of Object.values(os.networkInterfaces())) {
+        for (const a of list || []) {
+          if (a.family === 'IPv4' && !a.internal) console.log(`  من جهاز آخر في الشبكة: http://${a.address}:${PORT}`);
+        }
+      }
+    } else if (!isLoopback(host)) {
+      console.log(`  من الهاتف / جهاز آخر:  http://${host}:${PORT}`);
     }
   }
   console.log('  لا تغلق هذه النافذة أثناء العمل');
@@ -67,7 +96,7 @@ server.listen(PORT, HOST, () => {
 
 function shutdown() {
   console.log('\nإيقاف النظام...');
-  server.close();
+  for (const s of servers) s.close();
   try {
     db.close();
   } catch {}

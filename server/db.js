@@ -174,6 +174,89 @@ CREATE TABLE IF NOT EXISTS sale_item_batches (
   batch_id INTEGER NOT NULL REFERENCES batches(id),
   quantity INTEGER NOT NULL
 );
+
+-- Cash drawer session. Only one is open at a time (closed_at IS NULL).
+CREATE TABLE IF NOT EXISTS shifts (
+  id INTEGER PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  opened_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  opening_cash REAL NOT NULL DEFAULT 0,
+  closed_at TEXT,
+  closed_by INTEGER REFERENCES users(id),
+  expected_cash REAL,
+  counted_cash REAL,
+  difference REAL,
+  notes TEXT
+);
+
+-- Money received from customers. Negative amounts are refunds (returned invoices).
+CREATE TABLE IF NOT EXISTS sale_payments (
+  id INTEGER PRIMARY KEY,
+  sale_id INTEGER NOT NULL REFERENCES sales(id) ON DELETE CASCADE,
+  amount REAL NOT NULL,
+  method TEXT NOT NULL DEFAULT 'cash' CHECK (method IN ('cash','bank','card')),
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  shift_id INTEGER REFERENCES shifts(id),
+  note TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_sale_payments_sale ON sale_payments(sale_id);
+CREATE INDEX IF NOT EXISTS idx_sale_payments_shift ON sale_payments(shift_id);
+
+-- Running costs (rent, salaries, ...). method: 'drawer' = cash taken from the till, 'cash' = other cash, 'bank'.
+CREATE TABLE IF NOT EXISTS expenses (
+  id INTEGER PRIMARY KEY,
+  expense_date TEXT NOT NULL DEFAULT (date('now','localtime')),
+  category TEXT NOT NULL,
+  description TEXT,
+  amount REAL NOT NULL CHECK (amount > 0),
+  method TEXT NOT NULL CHECK (method IN ('drawer','cash','bank')),
+  shift_id INTEGER REFERENCES shifts(id),
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_expenses_date ON expenses(expense_date);
+
+-- Money paid to suppliers against received purchase orders.
+CREATE TABLE IF NOT EXISTS supplier_payments (
+  id INTEGER PRIMARY KEY,
+  purchase_order_id INTEGER NOT NULL REFERENCES purchase_orders(id),
+  supplier_id INTEGER NOT NULL REFERENCES suppliers(id),
+  amount REAL NOT NULL CHECK (amount > 0),
+  method TEXT NOT NULL CHECK (method IN ('drawer','cash','bank')),
+  shift_id INTEGER REFERENCES shifts(id),
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  notes TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_supplier_payments_po ON supplier_payments(purchase_order_id);
+
+-- Every change of a medicine's sell price: who, when, old -> new.
+CREATE TABLE IF NOT EXISTS price_changes (
+  id INTEGER PRIMARY KEY,
+  medicine_id INTEGER NOT NULL REFERENCES medicines(id) ON DELETE CASCADE,
+  old_price REAL NOT NULL,
+  new_price REAL NOT NULL,
+  user_id INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_price_changes_medicine ON price_changes(medicine_id, id);
+
+-- Items to buy in the next supplier order. Either a medicine in the system or a new item typed by name.
+-- status: 'open' (still needed) -> 'ordered' (the admin ordered it).
+CREATE TABLE IF NOT EXISTS order_needs (
+  id INTEGER PRIMARY KEY,
+  medicine_id INTEGER REFERENCES medicines(id) ON DELETE SET NULL,
+  name TEXT NOT NULL,
+  quantity INTEGER NOT NULL CHECK (quantity > 0),
+  note TEXT,
+  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','ordered')),
+  requested_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  ordered_by INTEGER REFERENCES users(id),
+  ordered_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_order_needs_status ON order_needs(status, id);
 `;
 
 const DEFAULT_SETTINGS = {
@@ -183,8 +266,11 @@ const DEFAULT_SETTINGS = {
   currency: 'ج.س',
   receipt_footer: 'شكراً لزيارتكم — نتمنى لكم الشفاء العاجل',
   expiry_alert_days: '90',
+  critical_expiry_days: '7',
   receipt_width_mm: '80',
   tax_number: '',
+  // Sidebar pages the admin hides from pharmacists: comma-separated page keys (see PHARMACIST_PAGES in api/auth.js).
+  pharmacist_hidden_pages: '',
 };
 
 function openDatabase(file) {
@@ -199,6 +285,47 @@ function openDatabase(file) {
     db.exec('DELETE FROM sessions; PRAGMA user_version = 1;');
   }
 
+  // v2: money tracking. Sales belong to a cash-drawer shift, purchase orders track what was paid,
+  // and every receipt is a row in sale_payments. Invoices made before this version get their
+  // payment (and refund, if returned) rows created once, so reports cover the old data too.
+  addColumn(db, 'sales', 'shift_id', 'INTEGER REFERENCES shifts(id)');
+  addColumn(db, 'purchase_orders', 'paid', 'REAL NOT NULL DEFAULT 0');
+  // Bank transfers: last 4 digits of the customer's transaction, and the admin's check against the bank account.
+  addColumn(db, 'sale_payments', 'bank_ref', 'TEXT');
+  addColumn(db, 'sale_payments', 'matched_at', 'TEXT');
+  addColumn(db, 'sale_payments', 'matched_by', 'INTEGER REFERENCES users(id)');
+  // Supplier accounts: the agreed date of the next payment, and one payment split over several orders
+  // shares a group_id (the id of its first row).
+  addColumn(db, 'suppliers', 'next_payment_date', 'TEXT');
+  addColumn(db, 'supplier_payments', 'group_id', 'INTEGER');
+  // Boxes of several strips. Stock, cost_price and sell_price stay per strip (the smallest unit sold);
+  // pack_size is the number of strips in a box (1 = no boxes) and pack_price the price of a whole box.
+  // sale_items.quantity is in strips too; its pack_size says how it was sold (N = by the box, 1 = by the strip).
+  // purchase_order_items are entered in boxes: quantity = boxes, cost_price = per box, pack_size = strips per box.
+  // A pharmacist the admin allows to change the price of a line at the till (for that sale only, never below cost).
+  addColumn(db, 'users', 'can_edit_sale_price', 'INTEGER NOT NULL DEFAULT 0');
+  addColumn(db, 'medicines', 'pack_size', 'INTEGER NOT NULL DEFAULT 1');
+  addColumn(db, 'medicines', 'pack_price', 'REAL NOT NULL DEFAULT 0');
+  addColumn(db, 'sale_items', 'pack_size', 'INTEGER NOT NULL DEFAULT 1');
+  addColumn(db, 'purchase_order_items', 'pack_size', 'INTEGER NOT NULL DEFAULT 1');
+  addColumn(db, 'price_changes', 'old_pack_price', 'REAL');
+  addColumn(db, 'price_changes', 'new_pack_price', 'REAL');
+  if (db.prepare('PRAGMA user_version').get().user_version < 2) {
+    db.exec(`
+      BEGIN;
+      INSERT INTO sale_payments (sale_id, amount, method, user_id, created_at)
+        SELECT id, paid, CASE payment_method WHEN 'bank' THEN 'bank' WHEN 'card' THEN 'card' ELSE 'cash' END, user_id, created_at
+        FROM sales WHERE paid > 0 AND NOT EXISTS (SELECT 1 FROM sale_payments p WHERE p.sale_id = sales.id);
+      INSERT INTO sale_payments (sale_id, amount, method, user_id, created_at, note)
+        SELECT id, -paid, CASE payment_method WHEN 'bank' THEN 'bank' WHEN 'card' THEN 'card' ELSE 'cash' END,
+          COALESCE(returned_by, user_id), COALESCE(returned_at, created_at), 'مرتجع'
+        FROM sales WHERE status = 'returned' AND paid > 0
+          AND NOT EXISTS (SELECT 1 FROM sale_payments p WHERE p.sale_id = sales.id AND p.amount < 0);
+      PRAGMA user_version = 2;
+      COMMIT;
+    `);
+  }
+
   const insertSetting = db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');
   for (const [k, v] of Object.entries(DEFAULT_SETTINGS)) insertSetting.run(k, v);
 
@@ -210,6 +337,12 @@ function openDatabase(file) {
     ).run(hashPassword('admin123'));
   }
   return db;
+}
+
+/** Add a column to an existing table if it is not there yet (new installs and upgrades take the same path). */
+function addColumn(db, table, column, definition) {
+  const has = db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === column);
+  if (!has) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
 }
 
 /** Run fn inside a transaction; rolls back on any thrown error. */

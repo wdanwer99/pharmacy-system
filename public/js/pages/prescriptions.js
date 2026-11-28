@@ -1,5 +1,5 @@
 // Prescriptions: record doctor prescriptions, then dispense them from the POS.
-import { GET, POST, PUT, html, $, num, qs, modal, busy, toast, confirmDialog, dateOnly, today, empty, debounce, formData, showError } from '../core.js';
+import { GET, POST, PUT, html, $, num, qs, modal, busy, toast, confirmDialog, dateOnly, today, empty, debounce, formData, showError, stockText, packOf, stripName } from '../core.js';
 import { setHeader, refreshBadges } from '../main.js';
 import { medicinePicker, customerPicker } from '../widgets.js';
 import { icon } from '../icons.js';
@@ -7,7 +7,7 @@ import { icon } from '../icons.js';
 const STATUS = { pending: ['بانتظار الصرف', 'warn'], dispensed: ['تم الصرف', 'ok'], cancelled: ['ملغاة', ''] };
 
 export function prescriptionForm(rx, onSaved, preset = {}) {
-  const items = (rx?.items || []).map((i) => ({ medicine: { id: i.medicine_id, name: i.name, stock: i.stock }, quantity: i.quantity, dosage: i.dosage || '' }));
+  const items = (rx?.items || []).map((i) => ({ medicine: { id: i.medicine_id, name: i.name, stock: i.stock, unit: i.unit, pack_size: i.pack_size }, quantity: i.quantity, dosage: i.dosage || '' }));
   let customer = rx?.customer_id ? { id: rx.customer_id, name: rx.customer_name } : preset.customer || null;
   modal({
     title: rx ? `تعديل الوصفة رقم ${rx.id}` : 'وصفة طبية جديدة',
@@ -46,8 +46,9 @@ export function prescriptionForm(rx, onSaved, preset = {}) {
       const paint = () => {
         $('#rx-items', r).innerHTML = items.length
           ? items.map((it, i) => html`<tr><td><b>${it.medicine.name}</b></td>
-              <td><span class="badge ${it.medicine.stock >= it.quantity ? 'ok' : 'danger'}">${num(it.medicine.stock)}</span></td>
-              <td><input type="number" min="1" step="1" value="${it.quantity}" data-q="${i}" style="width:80px"></td>
+              <td><span class="badge ${it.medicine.stock >= it.quantity ? 'ok' : 'danger'}">${stockText(it.medicine.stock, it.medicine)}</span></td>
+              <td><input type="number" min="1" step="1" value="${it.quantity}" data-q="${i}" style="width:80px">
+                ${packOf(it.medicine) > 1 ? html`<small class="muted">${stripName(it.medicine)} (العلبة = ${packOf(it.medicine)})</small>` : ''}</td>
               <td><input value="${it.dosage}" data-d="${i}" placeholder="مثال: قرص كل 8 ساعات بعد الأكل"></td>
               <td><button type="button" class="icon-btn" data-x="${i}">${icon('trash', 18)}</button></td></tr>`).join('')
           : html`<tr><td colspan="5">${empty('لم تتم إضافة أدوية')}</td></tr>`;
@@ -102,8 +103,8 @@ function viewPrescription(id, reload) {
           ${rx.notes ? html`<dt>ملاحظات</dt><dd>${rx.notes}</dd>` : ''}
         </dl>
         <div class="card"><table class="tbl"><thead><tr><th>الدواء</th><th class="num">الكمية</th><th>الجرعة</th><th class="num">المخزون</th></tr></thead>
-        <tbody>${rx.items.map((i) => html`<tr><td>${i.name}</td><td class="num">${i.quantity}</td><td>${i.dosage || ''}</td>
-          <td class="num"><span class="badge ${i.stock >= i.quantity ? 'ok' : 'danger'}">${num(i.stock)}</span></td></tr>`)}</tbody></table></div>`,
+        <tbody>${rx.items.map((i) => html`<tr><td>${i.name}</td><td class="num">${stockText(i.quantity, i)}</td><td>${i.dosage || ''}</td>
+          <td class="num"><span class="badge ${i.stock >= i.quantity ? 'ok' : 'danger'}">${stockText(i.stock, i)}</span></td></tr>`)}</tbody></table></div>`,
       actions: rx.status === 'pending'
         ? html`<a class="btn primary" href="#/pos" data-close>صرف من نقطة البيع ← "صرف وصفة"</a>
             <button class="btn" data-edit>تعديل</button><button class="btn danger-outline" data-cancel>إلغاء الوصفة</button>`

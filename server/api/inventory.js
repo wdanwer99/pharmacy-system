@@ -3,6 +3,7 @@ const { bad, notFound } = require('../http');
 const { transaction } = require('../db');
 const v = require('../validate');
 const { hideCosts } = require('../security');
+const { createBackup } = require('../backup');
 
 // Stock columns: sellable stock excludes expired batches.
 const STOCK_SELECT = `
@@ -12,26 +13,88 @@ const STOCK_SELECT = `
   (SELECT MIN(b.expiry_date) FROM batches b WHERE b.medicine_id = m.id AND b.quantity > 0 AND b.expiry_date >= :today) AS nearest_expiry
 `;
 
+const MAX_PACK_SIZE = 1000;
+const blank = (x) => x == null || String(x).trim() === '';
+
+/** Strips in one box of a medicine (1 = the medicine has no boxes and is sold by single units only). */
+const packSize = (m) => (m && m.pack_size > 1 ? m.pack_size : 1);
+
+/**
+ * Medicine fields from a request. Stock, sell_price, cost_price and min_stock are per strip (the smallest
+ * unit sold). A medicine with boxes (pack_size > 1) also has pack_price, the price of a whole box; its strip
+ * price defaults to box price ÷ strips. pack_cost_price, when given, is the purchase price of a whole box.
+ */
 function readMedicine(body, existing = {}, { priceRequired = true } = {}) {
+  const pack_size = blank(body.pack_size)
+    ? packSize(existing)
+    : v.int(body.pack_size, 'عدد الشرائط في العلبة', { required: true, min: 1 });
+  if (pack_size > MAX_PACK_SIZE) throw bad(`عدد الشرائط في العلبة يجب ألا يزيد عن ${MAX_PACK_SIZE}`);
+  const isPack = pack_size > 1;
+  const pack_price = isPack ? v.money(body.pack_price, 'سعر العلبة', { required: priceRequired }) : 0;
+  const sell_price =
+    isPack && blank(body.sell_price)
+      ? v.round2(pack_price / pack_size)
+      : v.money(body.sell_price, isPack ? 'سعر الشريط' : 'سعر البيع', { required: priceRequired });
+  let cost_price = v.money(body.cost_price ?? existing.cost_price, 'سعر الشراء');
+  if (isPack && !blank(body.pack_cost_price)) cost_price = v.money(body.pack_cost_price, 'سعر شراء العلبة') / pack_size;
   return {
     name: v.text(body.name, 'اسم الدواء', { required: true, max: 200 }),
     generic_name: v.text(body.generic_name, 'الاسم العلمي', { max: 200 }),
     barcode: v.text(body.barcode, 'الباركود', { max: 64 }),
     category: v.text(body.category, 'التصنيف', { max: 100 }),
     form: v.text(body.form, 'الشكل الدوائي', { max: 100 }),
-    unit: v.text(body.unit, 'الوحدة', { max: 50 }),
+    unit: v.text(body.unit, 'الوحدة', { max: 50 }) || (isPack ? 'شريط' : null),
     manufacturer: v.text(body.manufacturer, 'الشركة المصنعة', { max: 200 }),
-    sell_price: v.money(body.sell_price, 'سعر البيع', { required: priceRequired }),
-    cost_price: v.money(body.cost_price ?? existing.cost_price, 'سعر الشراء'),
+    sell_price,
+    cost_price,
+    pack_size,
+    pack_price,
     min_stock: v.int(body.min_stock, 'الحد الأدنى للمخزون'),
     requires_prescription: v.bool(body.requires_prescription),
     shelf: v.text(body.shelf, 'موقع الرف', { max: 50 }),
   };
 }
 
-function register(router, { db }) {
+function register(router, { db, config = {} }) {
   const getMedicine = (id) =>
     db.prepare(`SELECT ${STOCK_SELECT} FROM medicines m WHERE m.id = :id`).get({ id, today: v.today() });
+
+  /**
+   * Record a change of the strip price or box price in the medicine's price history (no-op when neither changed).
+   * before/after: { sell_price, pack_price, pack_size }.
+   */
+  function logPriceChange(medicineId, before, after, userId) {
+    const oldPack = packSize(before) > 1 ? before.pack_price : null;
+    const newPack = packSize(after) > 1 ? after.pack_price : null;
+    if (Number(before.sell_price) === Number(after.sell_price) && oldPack === newPack) return;
+    db.prepare(
+      'INSERT INTO price_changes (medicine_id, old_price, new_price, old_pack_price, new_pack_price, user_id) VALUES (?,?,?,?,?,?)'
+    ).run(medicineId, before.sell_price, after.sell_price, oldPack, newPack, userId);
+  }
+
+  /**
+   * A medicine whose stock was counted in boxes now has n strips per box: every stored quantity becomes strips.
+   * Batch costs become per strip, old invoices read as boxes sold at the box price, received purchase lines
+   * as boxes of n, and prescriptions ask for n times as many strips. The caller sets the medicine's own prices.
+   */
+  function countInStrips(medicineId, n) {
+    const p = { id: medicineId, n };
+    db.prepare(
+      `UPDATE batches SET quantity = quantity * :n, initial_quantity = initial_quantity * :n, cost_price = cost_price / :n
+       WHERE medicine_id = :id`
+    ).run(p);
+    db.prepare('UPDATE stock_adjustments SET quantity_change = quantity_change * :n WHERE medicine_id = :id').run(p);
+    db.prepare(
+      `UPDATE sale_item_batches SET quantity = quantity * :n
+       WHERE sale_item_id IN (SELECT id FROM sale_items WHERE medicine_id = :id AND pack_size = 1)`
+    ).run(p);
+    db.prepare('UPDATE sale_items SET quantity = quantity * :n, pack_size = :n WHERE medicine_id = :id AND pack_size = 1').run(p);
+    db.prepare('UPDATE purchase_order_items SET pack_size = :n WHERE medicine_id = :id AND pack_size = 1').run(p);
+    db.prepare('UPDATE prescription_items SET quantity = quantity * :n WHERE medicine_id = :id').run(p);
+  }
+
+  /** The prices of a medicine that was sold by the box only, as strip and box prices (for the price history). */
+  const asBoxPrices = (existing, n) => ({ sell_price: v.round2(existing.sell_price / n), pack_price: existing.sell_price, pack_size: n });
 
   function checkBarcode(barcode, exceptId = 0) {
     if (!barcode) return;
@@ -69,6 +132,16 @@ function register(router, { db }) {
     if (query.filter === 'low') sql += ' WHERE stock <= min_stock';
     if (query.filter === 'out') sql += ' WHERE stock <= 0';
     if (query.filter === 'no_price') sql += ' WHERE sell_price <= 0';
+    if (query.filter === 'no_barcode') sql += " WHERE barcode IS NULL OR barcode = ''";
+    // With ?page=N the result is one page plus the total count; without it, a plain array as before.
+    if (query.page !== undefined) {
+      const size = Math.min(Math.max(Math.floor(Number(query.page_size)) || 50, 1), 500);
+      const total = db.prepare(`SELECT COUNT(*) AS n FROM (${sql})`).get(p).n;
+      const pages = Math.max(1, Math.ceil(total / size));
+      const page = Math.min(Math.max(Math.floor(Number(query.page)) || 1, 1), pages);
+      const rows = db.prepare(`${sql} ORDER BY name COLLATE NOCASE LIMIT ${size} OFFSET ${(page - 1) * size}`).all(p);
+      return { rows: hideCosts(user, rows), total, page, pages, page_size: size };
+    }
     sql += ' ORDER BY name COLLATE NOCASE';
     const limit = Math.min(Math.max(Math.floor(Number(query.limit)) || 1000, 1), 5000);
     sql += ` LIMIT ${limit}`;
@@ -81,6 +154,20 @@ function register(router, { db }) {
     units: db.prepare("SELECT DISTINCT unit AS v FROM medicines WHERE unit IS NOT NULL ORDER BY 1").all().map((r) => r.v),
     manufacturers: db.prepare("SELECT DISTINCT manufacturer AS v FROM medicines WHERE manufacturer IS NOT NULL ORDER BY 1").all().map((r) => r.v),
   }));
+
+  // Current price and stock of the medicines in a sales cart (?ids=1,2,3), so an open cart follows price changes.
+  router.get('/api/medicines/prices', 'user', ({ query }) => {
+    const ids = [...new Set(String(query.ids || '').split(',').map(Number).filter((n) => Number.isInteger(n) && n > 0))].slice(0, 500);
+    if (!ids.length) return [];
+    const p = { today: v.today() };
+    ids.forEach((id, i) => (p['id' + i] = id));
+    return db
+      .prepare(
+        `SELECT id, name, sell_price, pack_size, pack_price, active, stock FROM (SELECT ${STOCK_SELECT} FROM medicines m
+         WHERE m.id IN (${ids.map((_, i) => ':id' + i).join(',')}))`
+      )
+      .all(p);
+  });
 
   router.get('/api/medicines/barcode/:code', 'user', ({ params, user }) => {
     const row = db
@@ -110,6 +197,12 @@ function register(router, { db }) {
            WHERE si.medicine_id = ? AND s.status = 'completed' AND s.created_at >= ?`
         )
         .get(med.id, v.today(-30)).n;
+    med.price_history = db
+      .prepare(
+        `SELECT pc.id, pc.old_price, pc.new_price, pc.old_pack_price, pc.new_pack_price, pc.created_at, u.full_name AS user_name FROM price_changes pc
+         LEFT JOIN users u ON u.id = pc.user_id WHERE pc.medicine_id = ? ORDER BY pc.id DESC LIMIT 50`
+      )
+      .all(med.id);
     hideCosts(user, med.batches);
     return hideCosts(user, med);
   });
@@ -121,12 +214,13 @@ function register(router, { db }) {
       const r = db
         .prepare(
           `INSERT INTO medicines (name, generic_name, barcode, category, form, unit, manufacturer, sell_price, cost_price,
-            min_stock, requires_prescription, shelf)
+            pack_size, pack_price, min_stock, requires_prescription, shelf)
            VALUES (:name,:generic_name,:barcode,:category,:form,:unit,:manufacturer,:sell_price,:cost_price,
-            :min_stock,:requires_prescription,:shelf)`
+            :pack_size,:pack_price,:min_stock,:requires_prescription,:shelf)`
         )
         .run(m);
       const id = Number(r.lastInsertRowid);
+      // The opening quantity is in strips.
       const qty = v.int(body.initial_quantity, 'الكمية الافتتاحية');
       if (qty > 0) {
         addBatch({
@@ -143,18 +237,117 @@ function register(router, { db }) {
     });
   });
 
-  router.put('/api/medicines/:id', 'admin', ({ params, body }) => {
+  router.put('/api/medicines/:id', 'admin', ({ params, body, user }) => {
     const existing = db.prepare('SELECT * FROM medicines WHERE id = ?').get(Number(params.id));
     if (!existing) throw notFound('الدواء غير موجود');
     const m = readMedicine(body, existing);
     checkBarcode(m.barcode, existing.id);
     m.id = existing.id;
     m.active = body.active === undefined ? existing.active : v.bool(body.active);
-    db.prepare(
-      `UPDATE medicines SET name=:name, generic_name=:generic_name, barcode=:barcode, category=:category, form=:form,
-        unit=:unit, manufacturer=:manufacturer, sell_price=:sell_price, cost_price=:cost_price, min_stock=:min_stock,
-        requires_prescription=:requires_prescription, shelf=:shelf, active=:active WHERE id=:id`
-    ).run(m);
+    // Giving boxes to a medicine sold by single units: convert_stock says its stock so far was counted in boxes
+    // (it becomes strips); otherwise the stock was already strips and stays as it is.
+    const convert = packSize(existing) === 1 && m.pack_size > 1 && v.bool(body.convert_stock) === 1;
+    transaction(db, () => {
+      if (convert) countInStrips(existing.id, m.pack_size);
+      db.prepare(
+        `UPDATE medicines SET name=:name, generic_name=:generic_name, barcode=:barcode, category=:category, form=:form,
+          unit=:unit, manufacturer=:manufacturer, sell_price=:sell_price, cost_price=:cost_price, pack_size=:pack_size,
+          pack_price=:pack_price, min_stock=:min_stock, requires_prescription=:requires_prescription, shelf=:shelf,
+          active=:active WHERE id=:id`
+      ).run(m);
+      logPriceChange(existing.id, convert ? asBoxPrices(existing, m.pack_size) : existing, m, user.id);
+    });
+    return getMedicine(existing.id);
+  });
+
+  // Split many medicines counted in boxes (or cartons) into strips at once, so they can be sold by the box or
+  // by one strip or more. items: [{ id, pack_size, unit?, sell_price? }]. Each medicine's stock and history so
+  // far were counted in boxes and become strips; its old price becomes the box price, and the strip price is
+  // box ÷ strips unless sell_price is given. All or nothing; a backup is taken first.
+  router.post('/api/medicines/split', 'admin', ({ body, user }) => {
+    const items = Array.isArray(body.items) ? body.items : [];
+    if (!items.length) throw bad('أدخل عدد الشرائط في العلبة لصنف واحد على الأقل');
+    if (items.length > 5000) throw bad('الحد الأقصى 5000 صنف في المرة الواحدة');
+    const errors = [];
+    const plan = [];
+    const seen = new Set();
+    for (const item of items) {
+      const existing = db.prepare('SELECT * FROM medicines WHERE id = ?').get(Number(item?.id));
+      const label = existing?.name || `#${item?.id}`;
+      try {
+        if (!existing) throw bad('الدواء غير موجود');
+        if (seen.has(existing.id)) throw bad('مكرر في القائمة');
+        seen.add(existing.id);
+        if (packSize(existing) > 1) throw bad(`مقسم مسبقاً (${existing.pack_size} في العلبة)`);
+        const n = v.int(item.pack_size, 'عدد الشرائط في العلبة', { required: true, min: 2 });
+        if (n > MAX_PACK_SIZE) throw bad(`عدد الشرائط في العلبة يجب ألا يزيد عن ${MAX_PACK_SIZE}`);
+        const unit = v.text(item.unit, 'اسم الوحدة الصغيرة', { max: 50 }) || 'شريط';
+        let sell_price = v.round2(existing.sell_price / n);
+        if (!blank(item.sell_price)) {
+          sell_price = v.money(item.sell_price, 'سعر الشريط');
+          if (!(sell_price > 0)) throw bad('سعر الشريط يجب أن يكون أكبر من صفر');
+        }
+        plan.push({ existing, n, after: {
+          id: existing.id, unit, pack_size: n, pack_price: existing.sell_price, sell_price,
+          cost_price: existing.cost_price / n, min_stock: existing.min_stock * n,
+        } });
+      } catch (err) {
+        errors.push({ name: label, message: err.message });
+      }
+    }
+    if (errors.length) {
+      const e = bad('توجد أخطاء، لم يتم تقسيم أي صنف');
+      e.details = errors.slice(0, 50);
+      throw e;
+    }
+    const backup = config.backupDir ? createBackup(db, config.backupDir, 'split') : null;
+    transaction(db, () => {
+      for (const { existing, n, after } of plan) {
+        countInStrips(existing.id, n);
+        db.prepare(
+          `UPDATE medicines SET unit=:unit, pack_size=:pack_size, pack_price=:pack_price, sell_price=:sell_price,
+            cost_price=:cost_price, min_stock=:min_stock WHERE id=:id`
+        ).run(after);
+        logPriceChange(existing.id, asBoxPrices(existing, n), after, user.id);
+      }
+    });
+    console.log(`[split] ${user.username}: ${plan.length} medicines split into strips${backup ? ` (backup ${backup})` : ''}`);
+    return { split: plan.length, backup };
+  });
+
+  // Quick price change from the medicines list or the medicine page, takes effect on the next sale.
+  // sell_price is the strip price (the only price of a medicine without boxes), pack_price the box price.
+  // A new box price alone also moves a strip price that was box ÷ strips.
+  router.put('/api/medicines/:id/price', 'admin', ({ params, body, user }) => {
+    const existing = db.prepare('SELECT * FROM medicines WHERE id = ?').get(Number(params.id));
+    if (!existing) throw notFound('الدواء غير موجود');
+    const n = packSize(existing);
+    const newPack = n > 1 && !blank(body.pack_price);
+    if (blank(body.sell_price) && !newPack) throw bad('أدخل سعر البيع الجديد');
+    const pack_price = newPack ? v.money(body.pack_price, 'سعر العلبة') : existing.pack_price;
+    if (newPack && !(pack_price > 0)) throw bad('سعر العلبة يجب أن يكون أكبر من صفر');
+    let sell_price = existing.sell_price;
+    if (!blank(body.sell_price)) {
+      sell_price = v.money(body.sell_price, n > 1 ? 'سعر الشريط' : 'سعر البيع');
+      if (!(sell_price > 0)) throw bad(`${n > 1 ? 'سعر الشريط' : 'سعر البيع'} يجب أن يكون أكبر من صفر`);
+    } else if (!(existing.sell_price > 0) || existing.sell_price === v.round2(existing.pack_price / n)) {
+      sell_price = v.round2(pack_price / n);
+    }
+    const after = { sell_price, pack_price, pack_size: n };
+    transaction(db, () => {
+      db.prepare('UPDATE medicines SET sell_price = ?, pack_price = ? WHERE id = ?').run(sell_price, pack_price, existing.id);
+      logPriceChange(existing.id, existing, after, user.id);
+    });
+    return getMedicine(existing.id);
+  });
+
+  // Set only the barcode (the "assign barcodes" screen: scan each box one after another).
+  router.put('/api/medicines/:id/barcode', 'admin', ({ params, body }) => {
+    const existing = db.prepare('SELECT * FROM medicines WHERE id = ?').get(Number(params.id));
+    if (!existing) throw notFound('الدواء غير موجود');
+    const barcode = v.text(body.barcode, 'الباركود', { required: true, max: 64 });
+    checkBarcode(barcode, existing.id);
+    db.prepare('UPDATE medicines SET barcode = ? WHERE id = ?').run(barcode, existing.id);
     return getMedicine(existing.id);
   });
 
@@ -174,11 +367,13 @@ function register(router, { db }) {
   });
 
   // Receive stock manually (outside a purchase order). Admin only: other users add stock by receiving a purchase order.
+  // With in_packs, quantity is a number of boxes and cost_price the price of a box; otherwise both are per strip.
   router.post('/api/medicines/:id/batches', 'admin', ({ params, body, user }) => {
     const med = db.prepare('SELECT * FROM medicines WHERE id = ?').get(Number(params.id));
     if (!med) throw notFound('الدواء غير موجود');
-    const quantity = v.int(body.quantity, 'الكمية', { required: true, min: 1 });
-    const cost = body.cost_price === '' || body.cost_price == null ? med.cost_price : v.money(body.cost_price, 'سعر الشراء');
+    const per = v.bool(body.in_packs) ? packSize(med) : 1;
+    const quantity = v.int(body.quantity, 'الكمية', { required: true, min: 1 }) * per;
+    const cost = blank(body.cost_price) ? med.cost_price : v.money(body.cost_price, 'سعر الشراء') / per;
     return transaction(db, () => {
       addBatch({
         medicine_id: med.id,
@@ -211,6 +406,50 @@ function register(router, { db }) {
     return getMedicine(batch.medicine_id);
   });
 
+  // Stock count: set a medicine's sellable (unexpired) stock to what is really on the shelf, in strips.
+  // A shortfall comes off the batches expiring soonest (the order the till sells in); extra stock goes to the
+  // unexpired batch that expires last, or to a new batch (expiry_date required) when there is none.
+  // Expired stock is not part of the count: it is disposed of per batch on the medicine's page.
+  router.post('/api/medicines/:id/stock', 'admin', ({ params, body, user }) => {
+    const med = getMedicine(Number(params.id));
+    if (!med) throw notFound('الدواء غير موجود');
+    const target = v.int(body.quantity, 'الكمية الفعلية', { required: true, min: 0 });
+    const reason = v.text(body.reason, 'السبب', { max: 200 }) || 'تعديل جرد';
+    const today = v.today();
+    let diff = target - med.stock;
+    if (diff === 0) return getMedicine(med.id);
+    const log = db.prepare(
+      'INSERT INTO stock_adjustments (batch_id, medicine_id, quantity_change, reason, user_id) VALUES (?,?,?,?,?)'
+    );
+    return transaction(db, () => {
+      if (diff < 0) {
+        const batches = db
+          .prepare('SELECT * FROM batches WHERE medicine_id = ? AND quantity > 0 AND expiry_date >= ? ORDER BY expiry_date, id')
+          .all(med.id, today);
+        for (const b of batches) {
+          if (diff === 0) break;
+          const take = Math.min(b.quantity, -diff);
+          db.prepare('UPDATE batches SET quantity = quantity - ? WHERE id = ?').run(take, b.id);
+          log.run(b.id, med.id, -take, reason, user.id);
+          diff += take;
+        }
+      } else {
+        const latest = db
+          .prepare('SELECT * FROM batches WHERE medicine_id = ? AND expiry_date >= ? ORDER BY expiry_date DESC, id DESC LIMIT 1')
+          .get(med.id, today);
+        if (latest) {
+          db.prepare('UPDATE batches SET quantity = quantity + ? WHERE id = ?').run(diff, latest.id);
+          log.run(latest.id, med.id, diff, reason, user.id);
+        } else {
+          const expiry_date = v.date(body.expiry_date, 'تاريخ الانتهاء', { required: true });
+          if (expiry_date < today) throw bad('تاريخ الانتهاء يجب ألا يكون في الماضي');
+          addBatch({ medicine_id: med.id, batch_no: null, expiry_date, quantity: diff, cost_price: med.cost_price, user_id: user.id, reason });
+        }
+      }
+      return getMedicine(med.id);
+    });
+  });
+
   // Changing an expiry date decides whether stock can be sold, so it is admin-only and always logged.
   router.put('/api/batches/:id', 'admin', ({ params, body, user }) => {
     const batch = db.prepare('SELECT * FROM batches WHERE id = ?').get(Number(params.id));
@@ -237,42 +476,62 @@ function register(router, { db }) {
     const rows = Array.isArray(body.rows) ? body.rows : [];
     if (!rows.length) throw bad('لا توجد بيانات للاستيراد');
     if (rows.length > 10000) throw bad('الحد الأقصى 10000 صنف في المرة الواحدة');
-    let created = 0, updated = 0, stocked = 0, placeholder_expiry = 0, no_price = 0;
+    let created = 0, updated = 0, stocked = 0, placeholder_expiry = 0, no_price = 0, converted = 0;
     const errors = [];
-    const blank = (x) => x == null || String(x).trim() === '';
+    // A medicine with boxes (pack_size > 1) is described per box in the file: sell_price is the box price,
+    // cost_price the box purchase price, quantity and min_stock are boxes; unit_price is the strip price
+    // (empty = box ÷ strips). An empty pack_size keeps the medicine's current one. Giving boxes to a medicine
+    // that has stock counted without boxes treats that stock as boxes and turns it into strips.
     transaction(db, () => {
       rows.forEach((row, i) => {
         try {
-          const m = readMedicine(row, {}, { priceRequired: false });
-          let existing = m.barcode ? db.prepare('SELECT * FROM medicines WHERE barcode = ?').get(m.barcode) : null;
-          if (!existing) existing = db.prepare('SELECT * FROM medicines WHERE name = ? AND barcode IS NULL').get(m.name);
-          if (existing && blank(row.sell_price)) m.sell_price = existing.sell_price;
-          if (existing && blank(row.cost_price)) m.cost_price = existing.cost_price;
+          const barcode = v.text(row.barcode, 'الباركود', { max: 64 });
+          const name = v.text(row.name, 'اسم الدواء', { required: true, max: 200 });
+          let existing = barcode ? db.prepare('SELECT * FROM medicines WHERE barcode = ?').get(barcode) : null;
+          if (!existing) existing = db.prepare('SELECT * FROM medicines WHERE name = ? AND barcode IS NULL').get(name);
+          const n = blank(row.pack_size) ? packSize(existing) : v.int(row.pack_size, 'عدد الشرائط في العلبة', { min: 1 }) || 1;
+          const input = n > 1
+            ? { ...row, pack_size: n, pack_price: row.sell_price, sell_price: row.unit_price, pack_cost_price: row.cost_price, cost_price: '' }
+            : { ...row, pack_size: n };
+          const m = readMedicine(input, {}, { priceRequired: false });
+          m.min_stock *= n;
+          const convert = existing && packSize(existing) === 1 && n > 1;
+          const before = convert ? asBoxPrices(existing, n) : existing;
+          if (existing && blank(row.sell_price)) {
+            m.pack_price = n > 1 ? before.pack_price : 0;
+            if (blank(row.unit_price)) m.sell_price = before.sell_price;
+          }
+          if (existing && blank(row.cost_price)) m.cost_price = convert ? existing.cost_price / n : existing.cost_price;
           if (m.sell_price <= 0) no_price++;
           let id;
           if (existing) {
             id = existing.id;
             m.id = id;
+            if (convert) {
+              countInStrips(id, n);
+              converted++;
+            }
             db.prepare(
               `UPDATE medicines SET name=:name, generic_name=:generic_name, barcode=:barcode, category=:category, form=:form,
-                unit=:unit, sell_price=:sell_price, cost_price=:cost_price,
+                unit=:unit, sell_price=:sell_price, cost_price=:cost_price, pack_size=:pack_size, pack_price=:pack_price,
                 min_stock=:min_stock, requires_prescription=:requires_prescription, active=1 WHERE id=:id`
             ).run((({ manufacturer, shelf, ...rest }) => rest)(m));
+            logPriceChange(id, before, m, user.id);
             updated++;
           } else {
             id = Number(
               db
                 .prepare(
                   `INSERT INTO medicines (name, generic_name, barcode, category, form, unit, manufacturer, sell_price,
-                    cost_price, min_stock, requires_prescription, shelf)
+                    cost_price, pack_size, pack_price, min_stock, requires_prescription, shelf)
                    VALUES (:name,:generic_name,:barcode,:category,:form,:unit,:manufacturer,:sell_price,:cost_price,
-                    :min_stock,:requires_prescription,:shelf)`
+                    :pack_size,:pack_price,:min_stock,:requires_prescription,:shelf)`
                 )
                 .run(m).lastInsertRowid
             );
             created++;
           }
-          const qty = v.int(row.quantity, 'الكمية');
+          const qty = v.int(row.quantity, 'الكمية') * n;
           if (qty > 0) {
             const expiry = v.date(row.expiry_date, 'تاريخ الانتهاء');
             if (!expiry) placeholder_expiry++;
@@ -297,7 +556,38 @@ function register(router, { db }) {
         throw e;
       }
     });
-    return { created, updated, stocked, placeholder_expiry, no_price };
+    return { created, updated, stocked, placeholder_expiry, no_price, ...(converted && { converted }) };
+  });
+
+  // Wipe stock (mode "stock") or medicines + stock (mode "all") to start a fresh import. Only allowed before the
+  // first sale, because sales, returns and profit reports point at stock batches. A backup is taken first.
+  const RESET_WORD = 'حذف';
+  router.post('/api/inventory/reset', 'admin', ({ body, user }) => {
+    const mode = body.mode;
+    if (mode !== 'stock' && mode !== 'all') throw bad('نوع الحذف غير صحيح');
+    if (String(body.confirm || '').trim() !== RESET_WORD) throw bad(`اكتب كلمة "${RESET_WORD}" للتأكيد`);
+    const count = (table) => db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n;
+    if (count('sales')) throw bad('لا يمكن الحذف بعد تسجيل مبيعات — المبيعات والتقارير مرتبطة بالمخزون');
+    if (mode === 'all') {
+      if (count('prescriptions')) throw bad('لا يمكن حذف الأدوية لوجود وصفات طبية مسجلة');
+      if (count('supplier_payments')) throw bad('لا يمكن حذف الأدوية لوجود مدفوعات مسجلة للموردين على أوامر الشراء');
+    }
+    if (!config.backupDir) throw bad('مجلد النسخ الاحتياطي غير مُعد — لم يتم الحذف');
+    const backup = createBackup(db, config.backupDir, 'reset'); // listed with the other backups in Settings
+    const result = { mode, backup, batches: count('batches'), medicines: 0, purchase_orders: 0 };
+    transaction(db, () => {
+      db.prepare('DELETE FROM stock_adjustments').run();
+      db.prepare('DELETE FROM batches').run();
+      if (mode === 'all') {
+        result.purchase_orders = count('purchase_orders');
+        db.prepare('DELETE FROM purchase_order_items').run();
+        db.prepare('DELETE FROM purchase_orders').run();
+        result.medicines = count('medicines');
+        db.prepare('DELETE FROM medicines').run();
+      }
+    });
+    console.log(`[reset] ${user.username}: ${mode} — ${result.batches} batches, ${result.medicines} medicines (backup ${backup})`);
+    return result;
   });
 
   // Alerts used by the dashboard and the alerts page.
@@ -307,13 +597,13 @@ function register(router, { db }) {
     const limit = v.today(days);
     const expired = db
       .prepare(
-        `SELECT b.*, m.name, m.barcode, m.unit FROM batches b JOIN medicines m ON m.id = b.medicine_id
+        `SELECT b.*, m.name, m.barcode, m.unit, m.pack_size FROM batches b JOIN medicines m ON m.id = b.medicine_id
          WHERE b.quantity > 0 AND b.expiry_date < ? ORDER BY b.expiry_date`
       )
       .all(today);
     const expiring = db
       .prepare(
-        `SELECT b.*, m.name, m.barcode, m.unit, CAST(julianday(b.expiry_date) - julianday(?) AS INTEGER) AS days_left
+        `SELECT b.*, m.name, m.barcode, m.unit, m.pack_size, CAST(julianday(b.expiry_date) - julianday(?) AS INTEGER) AS days_left
          FROM batches b JOIN medicines m ON m.id = b.medicine_id
          WHERE b.quantity > 0 AND b.expiry_date >= ? AND b.expiry_date <= ? ORDER BY b.expiry_date`
       )
@@ -327,7 +617,50 @@ function register(router, { db }) {
     return { days, expired: hideCosts(user, expired), expiring: hideCosts(user, expiring), low_stock: hideCosts(user, low_stock) };
   });
 
+  // Problems that need someone to act now; the app shows them as floating notifications.
+  router.get('/api/critical-alerts', 'user', ({ user }) => {
+    const days = Number(db.prepare("SELECT value FROM settings WHERE key = 'critical_expiry_days'").get()?.value) || 7;
+    const today = v.today();
+    const expired = db
+      .prepare(
+        `SELECT b.id AS batch_id, b.medicine_id, b.batch_no, b.expiry_date, b.quantity, m.name, m.unit, m.pack_size
+         FROM batches b JOIN medicines m ON m.id = b.medicine_id
+         WHERE b.quantity > 0 AND b.expiry_date < ? ORDER BY b.expiry_date`
+      )
+      .all(today);
+    const expiring_soon = db
+      .prepare(
+        `SELECT b.id AS batch_id, b.medicine_id, b.batch_no, b.expiry_date, b.quantity, m.name, m.unit, m.pack_size,
+           CAST(julianday(b.expiry_date) - julianday(?) AS INTEGER) AS days_left
+         FROM batches b JOIN medicines m ON m.id = b.medicine_id
+         WHERE b.quantity > 0 AND b.expiry_date >= ? AND b.expiry_date <= ? ORDER BY b.expiry_date`
+      )
+      .all(today, today, v.today(days));
+    // Only medicines that were stocked before and ran out, not catalogue entries that never had stock.
+    const out_of_stock = db
+      .prepare(
+        `SELECT m.id, m.name FROM medicines m
+         WHERE m.active = 1 AND EXISTS (SELECT 1 FROM batches b WHERE b.medicine_id = m.id)
+           AND COALESCE((SELECT SUM(b.quantity) FROM batches b WHERE b.medicine_id = m.id AND b.expiry_date >= ?), 0) <= 0
+         ORDER BY m.name`
+      )
+      .all(today);
+    const result = { critical_expiry_days: days, expired, expiring_soon, out_of_stock };
+    if (user.role === 'admin') {
+      result.overdue_payments = db
+        .prepare(
+          `SELECT * FROM (SELECT s.id, s.name, s.next_payment_date,
+             (SELECT ROUND(COALESCE(SUM(po.total - po.paid), 0), 2) FROM purchase_orders po
+              WHERE po.supplier_id = s.id AND po.status = 'received') AS balance
+           FROM suppliers s WHERE s.next_payment_date IS NOT NULL AND s.next_payment_date <= ?)
+           WHERE balance > 0.005 ORDER BY next_payment_date`
+        )
+        .all(today);
+    }
+    return result;
+  });
+
   return { addBatch };
 }
 
-module.exports = { register, STOCK_SELECT };
+module.exports = { register, STOCK_SELECT, packSize };

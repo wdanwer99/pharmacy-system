@@ -13,13 +13,25 @@ function userForm(u, onSaved) {
         <option value="admin" ${u?.role === 'admin' ? 'selected' : ''}>مدير — كل الصلاحيات + التقارير والأرباح والمستخدمين والإعدادات</option></select></label>
       <label class="field"><span>${u ? 'كلمة مرور جديدة (اتركها فارغة لعدم التغيير)' : 'كلمة المرور *'}</span>
         <input name="password" type="password" dir="ltr" minlength="6" ${u ? '' : 'required'}></label>
+      <label class="check" id="price-perm" style="align-items:flex-start"><input type="checkbox" name="can_edit_sale_price" ${u?.can_edit_sale_price ? 'checked' : ''}>
+        <span><b>يستطيع تعديل سعر البيع في نقطة البيع</b> — لهذه الفاتورة فقط، ولا يقل عن سعر الشراء. يُكتب السعر المعدّل في ملاحظات الفاتورة.</span></label>
       ${u ? html`<label class="check"><input type="checkbox" name="active" ${u.active ? 'checked' : ''} ${u.id === state.user.id ? 'disabled' : ''}> الحساب مفعل</label>` : ''}
       <p class="muted"><small>سيُطلب من المستخدم تغيير كلمة المرور عند أول دخول.</small></p>
       <button class="btn primary">حفظ</button></form>`,
     onMount(r, close) {
+      // The price permission is for pharmacists; an admin can always change prices.
+      const role = $('[name=role]', r);
+      const syncPerm = () => {
+        const pharmacist = role.value === 'pharmacist';
+        $('#price-perm', r).classList.toggle('hidden', !pharmacist);
+        $('[name=can_edit_sale_price]', r).disabled = !pharmacist;
+      };
+      role.addEventListener('change', syncPerm);
+      syncPerm();
       $('#uf', r).addEventListener('submit', (e) => {
         e.preventDefault();
         const d = formData(e.target);
+        if (d.can_edit_sale_price === undefined) d.can_edit_sale_price = false;
         if (u && u.id === state.user.id) d.active = true;
         busy(e.submitter, async () => {
           u ? await PUT('/api/users/' + u.id, d) : await POST('/api/users', d);
@@ -40,7 +52,7 @@ export default async function users(root) {
     root.innerHTML = html`<div class="card"><div class="table-wrap"><table class="tbl">
       <thead><tr><th>الاسم</th><th>اسم المستخدم</th><th>الصلاحية</th><th>الحالة</th><th>تاريخ الإنشاء</th><th></th></tr></thead>
       <tbody>${rows.map((u) => html`<tr class="${u.active ? '' : 'muted-row'}"><td><b>${u.full_name}</b>${u.id === state.user.id ? html` <span class="badge info">أنت</span>` : ''}</td>
-        <td dir="ltr" style="text-align:right">${u.username}</td><td>${ROLE_LABELS[u.role]}</td>
+        <td dir="ltr" style="text-align:right">${u.username}</td><td>${ROLE_LABELS[u.role]}${u.role === 'pharmacist' && u.can_edit_sale_price ? html` <span class="badge warn">يعدّل سعر البيع</span>` : ''}</td>
         <td>${u.active ? html`<span class="badge ok">مفعل</span>` : html`<span class="badge">معطل</span>`}</td><td>${dateOnly(u.created_at)}</td>
         <td><button class="btn sm" data-edit="${u.id}">تعديل</button></td></tr>`)}</tbody></table></div></div>`;
   }

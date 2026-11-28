@@ -1,9 +1,13 @@
 // Create / edit / receive a purchase order.
-import { GET, POST, PUT, html, $, num, money, moneyH, busy, toast, confirmDialog, dateOnly, today, empty, state, isAdmin } from '../core.js';
+import {
+  GET, POST, PUT, DEL, html, $, num, money, moneyH, busy, toast, confirmDialog, dateOnly, dateTime, today, empty, state, isAdmin,
+  modal, formData, PAYOUT_LABELS, packOf, stockText, stripName, BOX,
+} from '../core.js';
 import { setHeader } from '../main.js';
 import { medicinePicker } from '../widgets.js';
 import { PO_STATUS } from './purchases.js';
 import { icon } from '../icons.js';
+import { poImportDialog } from './po-import.js';
 
 export default async function purchaseDetail(root, [id]) {
   const isNew = id === 'new';
@@ -20,6 +24,16 @@ export default async function purchaseDetail(root, [id]) {
     : await GET('/api/purchase-orders/' + id);
   let receiving = false;
   const editable = () => ['draft', 'ordered'].includes(po.status);
+  // Lines of medicines with boxes are in boxes: quantity = boxes, cost_price = per box. An open order follows the
+  // medicine's current strips per box (the server takes it again on save); a received one keeps what it had.
+  const per = (it) => (editable() ? it.medicine_pack_size ?? it.pack_size : it.pack_size) || 1;
+  const packHint = (it) => per(it) > 1
+    ? html`<div><small class="muted">${BOX} × ${per(it)} = ${num((Number(it.quantity) || 0) * per(it))} ${stripName(it)}</small></div>` : '';
+  /** A new order line for a medicine: cost per box, stock shown as boxes + strips. */
+  const newLine = (m, quantity) => ({
+    medicine_id: m.id, name: m.name, unit: m.unit, stock: m.stock, medicine_pack_size: packOf(m), pack_size: packOf(m),
+    quantity, cost_price: Math.round(m.cost_price * packOf(m) * 100) / 100, batch_no: '', expiry_date: '',
+  });
 
   function render() {
     const [stLabel, stTone] = PO_STATUS[po.status];
@@ -39,7 +53,7 @@ export default async function purchaseDetail(root, [id]) {
     root.innerHTML = html`
       <div class="print-only"><h2>${state.settings.pharmacy_name} — أمر شراء رقم ${po.id || ''}</h2></div>
       ${receiving ? html`<div class="alert-box">${admin
-        ? 'أدخل الكميات المستلمة فعلياً وسعر الشراء وتاريخ الانتهاء ورقم التشغيلة لكل صنف، ثم اضغط "تأكيد الاستلام".'
+        ? 'أدخل الكميات المستلمة فعلياً وسعر الشراء وتاريخ الانتهاء ورقم التشغيلة لكل صنف، ثم اضغط "تأكيد الاستلام". الأصناف التي لها علب: الكمية بالعلب والسعر للعلبة.'
         : 'أدخل الكميات المستلمة فعلياً (لا تزيد عن المطلوبة) وتاريخ الانتهاء ورقم التشغيلة لكل صنف، واحذف الأصناف التي لم تصل، ثم اضغط "تأكيد الاستلام".'}</div>` : ''}
       <div class="card card-pad" style="margin-bottom:16px"><div class="grid c4">
         <label class="field"><span>المورد *</span>${inputsOn
@@ -53,32 +67,80 @@ export default async function purchaseDetail(root, [id]) {
         <label class="field span-all"><span>ملاحظات</span>${inputsOn ? html`<input id="notes" value="${po.notes || ''}">` : html`<span>${po.notes || '—'}</span>`}</label>
       </div></div>
       ${inputsOn ? html`<div class="toolbar no-print"><div style="flex:1;max-width:520px"><input id="po-med" placeholder="ابحث أو امسح باركود الدواء لإضافته للأمر"></div>
-        <button class="btn" id="add-low">إضافة الأصناف ذات المخزون المنخفض</button></div>` : ''}
+        <button class="btn" id="add-low">إضافة الأصناف ذات المخزون المنخفض</button>
+        <button class="btn" id="import-xlsx">${icon('plus')} إضافة من ملف Excel</button></div>` : ''}
       <div class="card"><div class="table-wrap"><table class="tbl">
         <thead><tr><th>#</th><th>الدواء</th><th class="num">الكمية</th>${admin ? html`<th class="num">سعر الشراء</th>` : ''}
           ${showBatch ? html`<th>رقم التشغيلة</th><th>تاريخ الانتهاء</th>` : ''}${admin ? html`<th class="num">المجموع</th>` : ''}${qtyOn ? html`<th></th>` : ''}</tr></thead>
         <tbody>${po.items.length
-          ? po.items.map((it, i) => html`<tr><td>${i + 1}</td><td><b>${it.name}</b>${it.stock !== undefined ? html` <small class="muted">(المخزون ${num(it.stock)})</small>` : ''}</td>
-              <td class="num">${qtyOn ? html`<input type="number" min="1" step="1" data-k="quantity" data-i="${i}" value="${it.quantity}" style="width:90px">` : num(it.quantity)}</td>
-              ${admin ? html`<td class="num">${inputsOn ? html`<input type="number" min="0" step="any" data-k="cost_price" data-i="${i}" value="${it.cost_price}" style="width:110px">` : num(it.cost_price)}</td>` : ''}
+          ? po.items.map((it, i) => html`<tr><td>${i + 1}</td><td><b>${it.name}</b>${it.stock !== undefined ? html` <small class="muted">(المخزون ${stockText(it.stock, { ...it, pack_size: per(it) })})</small>` : ''}</td>
+              <td class="num">${qtyOn ? html`<input type="number" min="1" step="1" data-k="quantity" data-i="${i}" value="${it.quantity}" style="width:90px">` : num(it.quantity)}
+                ${per(it) > 1 ? html`<small class="muted">${BOX}</small>` : ''}<span data-hint="${i}">${packHint(it)}</span></td>
+              ${admin ? html`<td class="num">${inputsOn ? html`<input type="text" inputmode="decimal" autocomplete="off" data-money min="0" data-k="cost_price" data-i="${i}" value="${it.cost_price}" style="width:110px">` : num(it.cost_price)}</td>` : ''}
               ${showBatch ? html`<td>${receiving ? html`<input data-k="batch_no" data-i="${i}" value="${it.batch_no || ''}" dir="ltr" style="width:120px">` : it.batch_no || '—'}</td>
                 <td>${receiving ? html`<input type="date" data-k="expiry_date" data-i="${i}" value="${it.expiry_date || ''}" min="${today()}" required>` : dateOnly(it.expiry_date)}</td>` : ''}
               ${admin ? html`<td class="num" data-line="${i}">${num(it.quantity * it.cost_price)}</td>` : ''}
               ${qtyOn ? html`<td><button class="icon-btn" data-x="${i}">${icon('trash', 18)}</button></td>` : ''}</tr>`)
           : html`<tr><td colspan="8">${empty('أضف أصنافاً للأمر')}</td></tr>`}</tbody>
         ${admin ? html`<tfoot><tr><td colspan="${showBatch ? 6 : 4}">الإجمالي</td><td class="num" id="po-total">${money(total)}</td>${qtyOn ? html`<td></td>` : ''}</tr></tfoot>` : ''}
-      </table></div></div>`;
+      </table></div></div>
+      ${admin && po.status === 'received' ? paymentsCard() : ''}`;
 
     const medInput = $('#po-med', root);
     if (medInput) medicinePicker(medInput, (m) => {
       const ex = po.items.find((i) => i.medicine_id === m.id);
       if (ex) ex.quantity++;
-      else po.items.push({ medicine_id: m.id, name: m.name, stock: m.stock, quantity: 1, cost_price: m.cost_price, batch_no: '', expiry_date: '' });
+      else po.items.push(newLine(m, 1));
       collect();
       render();
       $('#po-med', root)?.focus();
     }, { showCost: true });
     bind();
+  }
+
+  // What the pharmacy still owes the supplier for this order, and every payment made against it.
+  function paymentsCard() {
+    const due = Math.round((po.total - po.paid) * 100) / 100;
+    return html`<div class="card no-print" style="margin-top:16px">
+      <header><h3>المدفوعات للمورد</h3>
+        ${due > 0 ? html`<button class="btn primary sm" id="pay-supplier">تسجيل دفعة</button>` : html`<span class="badge ok">مسدد بالكامل</span>`}</header>
+      <div class="card-pad"><dl class="kv">
+        <dt>إجمالي الأمر</dt><dd>${moneyH(po.total)}</dd>
+        <dt>المدفوع</dt><dd>${moneyH(po.paid)}</dd>
+        <dt>المتبقي للمورد</dt><dd class="${due > 0 ? 'text-danger' : 'text-ok'}">${moneyH(due)}</dd></dl></div>
+      ${po.payments.length ? html`<div class="table-wrap"><table class="tbl">
+        <thead><tr><th>التاريخ</th><th>مصدر الدفع</th><th>سجّلها</th><th>ملاحظات</th><th class="num">المبلغ</th><th></th></tr></thead>
+        <tbody>${po.payments.map((p) => html`<tr><td>${dateTime(p.created_at)}</td><td>${PAYOUT_LABELS[p.method] || p.method}</td><td>${p.user_name}</td>
+          <td>${p.notes || ''}</td><td class="num"><b>${num(p.amount)}</b></td>
+          <td>${p.shift_closed_at ? '' : html`<button class="icon-btn" data-del-payment="${p.id}" title="حذف الدفعة">${icon('trash', 18)}</button>`}</td></tr>`)}</tbody>
+      </table></div>` : ''}
+    </div>`;
+  }
+
+  function paySupplier() {
+    const due = Math.round((po.total - po.paid) * 100) / 100;
+    modal({
+      title: `دفعة للمورد: ${po.supplier_name}`,
+      body: html`<form id="spf"><p>المتبقي: <b>${money(due)}</b></p>
+        <label class="field"><span>المبلغ *</span><input name="amount" type="text" inputmode="decimal" autocomplete="off" data-money min="0" max="${due}" value="${due}" required></label>
+        <label class="field"><span>مصدر الدفع *</span><select name="method">
+          ${Object.entries(PAYOUT_LABELS).map(([k, l]) => html`<option value="${k}">${l}</option>`)}</select></label>
+        <label class="field"><span>ملاحظات</span><input name="notes" maxlength="300" placeholder="مثال: رقم إشعار التحويل"></label>
+        <p class="muted"><small>الدفع من درج الكاشير يُخصم من الوردية المفتوحة الآن.</small></p>
+        <button class="btn primary">حفظ</button></form>`,
+      onMount(r, close) {
+        $('#spf', r).addEventListener('submit', (e) => {
+          e.preventDefault();
+          busy(e.submitter, async () => {
+            await POST(`/api/purchase-orders/${po.id}/payments`, formData(e.target));
+            toast('تم تسجيل الدفعة');
+            close();
+            po = await GET('/api/purchase-orders/' + po.id);
+            render();
+          });
+        });
+      },
+    });
   }
 
   function collect() {
@@ -117,6 +179,7 @@ export default async function purchaseDetail(root, [id]) {
     $('#save-draft')?.addEventListener('click', (e) => save('draft', e.currentTarget));
     $('#save-ordered')?.addEventListener('click', (e) => save('ordered', e.currentTarget));
     $('#print')?.addEventListener('click', () => window.print());
+    $('#pay-supplier')?.addEventListener('click', paySupplier);
     $('#receive')?.addEventListener('click', () => {
       collect();
       receiving = true;
@@ -146,13 +209,33 @@ export default async function purchaseDetail(root, [id]) {
         render();
       });
     });
+    // Lines from a spreadsheet: a medicine already in the order gets the quantity added; price, batch and expiry
+    // from the file win when given.
+    $('#import-xlsx')?.addEventListener('click', () => {
+      collect();
+      poImportDialog((lines) => {
+        for (const l of lines) {
+          const m = l.medicine;
+          let it = po.items.find((i) => i.medicine_id === m.id);
+          if (it) it.quantity = (Number(it.quantity) || 0) + l.quantity;
+          else {
+            it = newLine(m, l.quantity);
+            po.items.push(it);
+          }
+          if (l.cost_price !== null) it.cost_price = l.cost_price;
+          if (l.batch_no) it.batch_no = l.batch_no;
+          if (l.expiry_date) it.expiry_date = l.expiry_date;
+        }
+        render();
+      });
+    });
     $('#add-low')?.addEventListener('click', async () => {
       collect();
       const { low_stock } = await GET('/api/alerts');
       let added = 0;
       for (const m of low_stock) {
         if (po.items.some((i) => i.medicine_id === m.id)) continue;
-        po.items.push({ medicine_id: m.id, name: m.name, stock: m.stock, quantity: Math.max(1, m.min_stock * 2 - m.stock), cost_price: m.cost_price, batch_no: '', expiry_date: '' });
+        po.items.push(newLine(m, Math.max(1, Math.ceil((m.min_stock * 2 - m.stock) / packOf(m)))));
         added++;
       }
       toast(added ? `تمت إضافة ${added} صنف` : 'لا توجد أصناف منخفضة إضافية');
@@ -162,13 +245,24 @@ export default async function purchaseDetail(root, [id]) {
       const el = e.target;
       if (el.dataset.k === undefined) return;
       const it = po.items[Number(el.dataset.i)];
-      it[el.dataset.k] = el.type === 'number' ? Number(el.value) || 0 : el.value;
+      it[el.dataset.k] = el.type === 'number' || 'money' in el.dataset ? Number(el.value) || 0 : el.value;
       const line = $(`[data-line="${el.dataset.i}"]`, root);
       if (line) line.textContent = num(it.quantity * it.cost_price);
+      const hint = $(`[data-hint="${el.dataset.i}"]`, root);
+      if (hint) hint.innerHTML = packHint(it);
       const tot = $('#po-total', root);
       if (tot) tot.textContent = money(po.items.reduce((a, i) => a + i.quantity * i.cost_price, 0));
     };
-    root.onclick = (e) => {
+    root.onclick = async (e) => {
+      const del = e.target.closest('[data-del-payment]');
+      if (del) {
+        if (!(await confirmDialog('حذف هذه الدفعة؟', { danger: true, okText: 'حذف' }))) return;
+        return busy(null, async () => {
+          await DEL('/api/supplier-payments/' + del.dataset.delPayment);
+          po = await GET('/api/purchase-orders/' + po.id);
+          render();
+        });
+      }
       const x = e.target.closest('[data-x]');
       if (x) {
         collect();

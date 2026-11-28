@@ -15,6 +15,7 @@
 | كمبيوتر جديد، صيدلية جديدة، بدون بيانات سابقة | [الحالة 1](#الحالة-1-تثبيت-جديد-على-كمبيوتر-الصيدلية) |
 | نقل النظام وبياناته إلى كمبيوتر جديد (استبدال الجهاز القديم) | [الحالة 2](#الحالة-2-نقل-النظام-مع-البيانات-إلى-كمبيوتر-جديد) |
 | إضافة جهاز ثانٍ يستخدم نفس النظام (كاشير ثانٍ، تابلت، موبايل) | [الحالة 3](#الحالة-3-إضافة-جهاز-ثانٍ-على-نفس-الشبكة) |
+| تحديث النظام إلى آخر إصدار من GitHub | [الحالة 4](#الحالة-4-تحديث-النظام-من-github) |
 
 ### المتطلبات
 
@@ -135,6 +136,37 @@
 
 ---
 
+## الحالة 4: تحديث النظام من GitHub
+
+آخر إصدار من النظام موجود على: `https://github.com/wdanwer99/pharmacy-system` (الفرع `main`).
+التحديث يغيّر **ملفات البرنامج فقط**؛ مجلدا البيانات `data` والنسخ الاحتياطية `backups` لا يُرفعان إلى GitHub ولا يتغيران أبداً.
+هذا مطلوب فقط على الجهاز الذي يشغّل `start.bat` (الأجهزة التي تستخدم المتصفح تأخذ التحديث تلقائياً).
+
+### مرة واحدة فقط — ربط الجهاز بـ GitHub
+
+1. ثبّت **Git** من [git-scm.com/download/win](https://git-scm.com/download/win) (اقبل الإعدادات الافتراضية).
+2. **جهاز جديد بدون نظام:** افتح `cmd` واكتب:
+   ```
+   git clone https://github.com/wdanwer99/pharmacy-system.git C:\pharmacy-system
+   ```
+   ثم أكمل من [الحالة 1](#الحالة-1-تثبيت-جديد-على-كمبيوتر-الصيدلية) الخطوة 4.
+3. **جهاز يعمل عليه النظام ببياناته:** أغلق النافذة السوداء، ثم شغّل `backup.bat` احتياطاً. افتح `cmd` داخل مجلد النظام (اكتب `cmd` في شريط العنوان في المستكشف ثم Enter) واكتب:
+   ```
+   git init
+   git remote add origin https://github.com/wdanwer99/pharmacy-system.git
+   git fetch origin
+   git checkout -f -B main origin/main
+   ```
+   هذا يستبدل ملفات البرنامج بآخر إصدار ويُبقي `data` و`backups` كما هما.
+
+### كل تحديث بعد ذلك
+
+1. أغلق النافذة السوداء (الخادم).
+2. انقر مرتين على **`update.bat`**: يأخذ نسخة احتياطية من البيانات ثم ينزّل التحديث.
+3. شغّل النظام من جديد بـ `start.bat`.
+
+---
+
 ## إعداد الطابعة وقارئ الباركود على كل جهاز
 
 الفاتورة تُطبع من **متصفح الجهاز الذي تم منه البيع**، وقارئ الباركود يعمل على **الجهاز الموصول به**. لذلك كل جهاز بيع يحتاج طابعته وقارئه.
@@ -217,6 +249,7 @@ netsh advfirewall firewall add rule name="Pharmacy System" dir=in action=allow p
 | New pharmacy PC, no existing data | Case 1 |
 | Replacing the main PC and keeping all data | Case 2 |
 | Adding another device that uses the same system | Case 3 |
+| Updating to the latest version from GitHub | Case 4 |
 
 **Requirements.** Main computer: Windows 10/11 64-bit (or Linux/macOS) with **Node.js 22.13+** (24 LTS recommended). Other devices: any modern browser, same router/Wi-Fi. No internet needed except to download the Node.js installer once.
 
@@ -265,6 +298,24 @@ Client devices need no Node.js and no system folder.
 **Client device:** connect to the same network, open the address in a browser, log in, and bookmark it (or "Add to Home screen" on a phone).
 
 The main computer must stay on with the black window open during business hours. All devices see the same stock and invoices in real time. To block other devices again, remove the `set HOST=0.0.0.0` line from `start.bat` (the default is this computer only).
+
+## Case 4: Updating from GitHub
+
+The latest version lives at `https://github.com/wdanwer99/pharmacy-system` (branch `main`). Updating changes **program files only**: the `data` and `backups` folders are never uploaded to GitHub and are never touched. Only the computer that runs `start.bat` needs this; browser-only devices get the update automatically.
+
+**Once, to link the computer to GitHub:**
+1. Install **Git** from [git-scm.com/download/win](https://git-scm.com/download/win) (accept the defaults).
+2. *New computer, no system yet:* `git clone https://github.com/wdanwer99/pharmacy-system.git C:\pharmacy-system`, then continue with Case 1, step 4.
+3. *Computer already running the system with data:* close the black window and run `backup.bat` to be safe. Open `cmd` in the system folder and run:
+   ```
+   git init
+   git remote add origin https://github.com/wdanwer99/pharmacy-system.git
+   git fetch origin
+   git checkout -f -B main origin/main
+   ```
+   This replaces the program files with the latest version and keeps `data` and `backups` as they are.
+
+**Every update after that:** close the black window, double-click **`update.bat`** (it backs up the data, then downloads the update), and start again with `start.bat`.
 
 ## Printer and barcode scanner (per device)
 

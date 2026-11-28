@@ -24,6 +24,8 @@
 }
 
 * { box-sizing: border-box; }
+/* `hidden` must win over component display rules (e.g. .field { display: flex }). */
+[hidden] { display: none !important; }
 html, body { margin: 0; height: 100%; }
 body { font-family: var(--font); background: var(--bg); color: var(--text); font-size: 15px; line-height: 1.5; }
 a { color: var(--primary); text-decoration: none; }
@@ -100,6 +102,7 @@ small { font-size: .82em; }
 .btn:disabled { opacity: .55; cursor: not-allowed; }
 .icon-btn { border: 0; background: transparent; padding: 6px; border-radius: 6px; cursor: pointer; color: var(--muted); display: inline-flex; font: inherit; }
 .icon-btn:hover { background: var(--surface-2); color: var(--text); }
+.icon-btn.danger:hover { background: var(--danger-soft); color: var(--danger); }
 .btn-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 
 /* ---------- Forms ---------- */
@@ -109,7 +112,7 @@ input, select, textarea {
 }
 textarea { min-height: 70px; resize: vertical; }
 input[type=checkbox] { width: 18px; height: 18px; min-height: 0; accent-color: var(--primary); }
-input[type=number] { direction: ltr; text-align: right; }
+input[type=number], input[data-money] { direction: ltr; text-align: right; font-variant-numeric: tabular-nums; }
 input[type=date] { direction: ltr; text-align: right; }
 .field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 12px; }
 .field > span { font-size: .88rem; font-weight: 600; color: #3b4753; }
@@ -202,7 +205,28 @@ a.stat:hover { text-decoration: none; border-color: var(--primary); }
 .toast.ok { background: #0f5f4f; }
 .toast.error { background: #a32a21; }
 .toast.warn { background: #8a5300; }
+/* Page links under a long list. */
+.pager { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 12px; }
+.pager .btn.sm { min-width: 36px; justify-content: center; }
+/* Purchase-order import preview: let the medicine search dropdown overflow the table. */
+.po-import .table-wrap { overflow: visible; }
 .toast.hide { opacity: 0; transform: translateY(8px); }
+
+/* Floating notifications for problems that need action; they stay until dismissed. */
+#critical { position: fixed; top: 72px; left: 20px; z-index: 190; display: flex; flex-direction: column; gap: 10px; width: 380px; max-width: calc(100vw - 32px); max-height: calc(100vh - 92px); overflow-y: auto; }
+.crit-card { background: var(--surface); border: 1px solid var(--border); border-inline-start: 5px solid var(--danger); border-radius: var(--radius); box-shadow: var(--shadow-lg); padding: 12px 14px; }
+.crit-card.warn { border-inline-start-color: var(--warn); }
+.crit-card header { display: flex; align-items: flex-start; gap: 8px; color: var(--danger); }
+.crit-card.warn header { color: var(--warn); }
+.crit-card header svg { flex: none; margin-top: 2px; }
+.crit-card header b { flex: 1; line-height: 1.4; }
+.crit-close { flex: none; border: 0; background: none; color: var(--muted); font-size: 1.4rem; line-height: 1; cursor: pointer; padding: 0 4px; }
+.crit-close:hover { color: var(--text); }
+.crit-card ul { margin: 8px 0 10px; padding-inline-start: 20px; font-size: .9rem; }
+.crit-card li + li { margin-top: 2px; }
+.crit-actions { display: flex; gap: 8px; }
+#critical[hidden] { display: none; }
+@media (max-width: 820px) { #critical { left: 16px; right: 16px; width: auto; max-width: none; } }
 
 /* ---------- Login ---------- */
 .login-screen { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 16px; background: linear-gradient(160deg, #0d2b29, #0f766e); }
@@ -221,6 +245,27 @@ a.stat:hover { text-decoration: none; border-color: var(--primary); }
 .cart .qty input { width: 64px; text-align: center; }
 .cart .qty button { width: 30px; height: 30px; border-radius: 6px; border: 1px solid var(--border); background: #fff; cursor: pointer; font: inherit; font-weight: 700; }
 .cart .price-input { width: 110px; }
+/* Quick sell-price edit in the medicines list (admin) */
+.price-edit { width: 120px; text-align: center; font-variant-numeric: tabular-nums; }
+.price-edit.saving { opacity: .6; }
+/* Box + strip prices of a medicine sold both ways */
+.pack-prices { display: flex; flex-direction: column; gap: 4px; align-items: flex-end; }
+.pack-prices label { display: flex; align-items: center; gap: 6px; }
+.pack-prices .price-edit { width: 100px; }
+/* Box / strip switch on a cart line */
+.unit-switch { margin-top: 4px; }
+.unit-switch button { padding: 2px 10px; font-size: .85rem; }
+/* Next order list */
+.need-add { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; }
+.need-add .field { margin-bottom: 0; min-width: 160px; }
+.need-add > .btn { min-height: 40px; }
+.qty-edit { width: 90px; text-align: center; }
+.need-print-head { text-align: center; margin-bottom: 10px; }
+.need-print-head h2 { margin: 0 0 4px; }
+@media print { .qty-edit { display: none !important; } td .print-only { display: inline; } }
+.barcode-edit { width: 150px; font-variant-numeric: tabular-nums; }
+.barcode-edit.saving { opacity: .6; }
+.price-edit.saved, .barcode-edit.saved { border-color: var(--ok, #178a52); box-shadow: 0 0 0 2px color-mix(in srgb, var(--ok, #178a52) 25%, transparent); }
 .pos-side { position: sticky; top: 76px; }
 .pos-total { font-size: 2.1rem; font-weight: 800; color: var(--primary); text-align: center; padding: 8px 0 4px; font-variant-numeric: tabular-nums; }
 .pos-lines { display: flex; justify-content: space-between; padding: 4px 0; }
@@ -265,7 +310,7 @@ dl.kv dd { margin: 0; font-weight: 600; }
 .print-only { display: none; }
 @media print {
   body { background: #fff; font-size: 12px; }
-  .sidebar, .topbar, .toolbar, .no-print, #toasts { display: none !important; }
+  .sidebar, .topbar, .toolbar, .no-print, #toasts, #critical { display: none !important; }
   .main { margin: 0; }
   .page { padding: 0; }
   .card { box-shadow: none; border-color: #bbb; break-inside: avoid; }

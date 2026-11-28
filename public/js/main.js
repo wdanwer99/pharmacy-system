@@ -1,17 +1,26 @@
 // App shell: login, navigation and hash-based routing.
-import { state, GET, POST, html, $, $$, formData, busy, showError, toast, ROLE_LABELS, setTitle } from './core.js';
+import { state, GET, POST, html, $, $$, formData, busy, showError, toast, ROLE_LABELS, setTitle, installMoneyInputs } from './core.js';
 import { icon } from './icons.js';
+import { isBadgeSeen, markBadgeSeen, refreshCritical, clearCritical } from './notifications.js';
 
-const NAV = [
-  { href: '#/', label: 'الرئيسية', icon: 'home' },
-  { href: '#/pos', label: 'نقطة البيع', icon: 'pos', key: 'F2' },
-  { href: '#/medicines', label: 'الأدوية والمخزون', icon: 'pill' },
-  { href: '#/alerts', label: 'التنبيهات', icon: 'alert', badge: 'alerts' },
-  { href: '#/sales', label: 'الفواتير', icon: 'receipt' },
-  { href: '#/prescriptions', label: 'الوصفات الطبية', icon: 'rx', badge: 'rx' },
-  { href: '#/customers', label: 'العملاء', icon: 'users' },
-  { href: '#/suppliers', label: 'الموردون', icon: 'truck' },
-  { href: '#/purchases', label: 'أوامر الشراء', icon: 'cart' },
+// Badges that count as read once opened; they stay hidden until the next day.
+const READ_ON_OPEN = ['alerts', 'needs'];
+
+// `id` of a non-admin entry is what the admin can hide from pharmacists (PHARMACIST_PAGES in server/api/auth.js).
+export const NAV = [
+  { id: 'dashboard', href: '#/', label: 'الرئيسية', icon: 'home' },
+  { id: 'pos', href: '#/pos', label: 'نقطة البيع', icon: 'pos', key: 'F2' },
+  { id: 'shift', href: '#/shift', label: 'الوردية والصندوق', icon: 'cash' },
+  { id: 'medicines', href: '#/medicines', label: 'الأدوية والمخزون', icon: 'pill' },
+  { id: 'alerts', href: '#/alerts', label: 'التنبيهات', icon: 'alert', badge: 'alerts' },
+  { id: 'needs', href: '#/needs', label: 'الطلبية القادمة', icon: 'list', badge: 'needs' },
+  { id: 'sales', href: '#/sales', label: 'الفواتير', icon: 'receipt' },
+  { id: 'prescriptions', href: '#/prescriptions', label: 'الوصفات الطبية', icon: 'rx', badge: 'rx' },
+  { id: 'customers', href: '#/customers', label: 'العملاء', icon: 'users' },
+  { id: 'suppliers', href: '#/suppliers', label: 'الموردون', icon: 'truck' },
+  { id: 'purchases', href: '#/purchases', label: 'أوامر الشراء', icon: 'cart' },
+  { href: '#/bank', label: 'تحويلات بنكك', icon: 'bank', admin: true },
+  { href: '#/expenses', label: 'المصروفات', icon: 'wallet', admin: true },
   { href: '#/reports', label: 'التقارير', icon: 'chart', admin: true },
   { href: '#/users', label: 'المستخدمون', icon: 'user', admin: true },
   { href: '#/settings', label: 'الإعدادات والنسخ الاحتياطي', icon: 'settings', admin: true },
@@ -21,21 +30,93 @@ const ROUTES = [
   [/^\/$/, () => import('./pages/dashboard.js')],
   [/^\/pos$/, () => import('./pages/pos.js')],
   [/^\/medicines$/, () => import('./pages/medicines.js')],
+  [/^\/medicines\/split$/, () => import('./pages/medicine-split.js'), true],
   [/^\/medicines\/(\d+)$/, () => import('./pages/medicine-detail.js')],
   [/^\/alerts$/, () => import('./pages/alerts.js')],
+  [/^\/needs$/, () => import('./pages/needs.js')],
   [/^\/sales$/, () => import('./pages/sales.js')],
   [/^\/sales\/(\d+)$/, () => import('./pages/sale-detail.js')],
   [/^\/prescriptions$/, () => import('./pages/prescriptions.js')],
   [/^\/customers$/, () => import('./pages/customers.js')],
   [/^\/customers\/(\d+)$/, () => import('./pages/customer-detail.js')],
   [/^\/suppliers$/, () => import('./pages/suppliers.js')],
+  [/^\/suppliers\/(\d+)$/, () => import('./pages/supplier-detail.js'), true],
   [/^\/purchases$/, () => import('./pages/purchases.js')],
   [/^\/purchases\/(new|\d+)$/, () => import('./pages/purchase-detail.js')],
+  [/^\/shift$/, () => import('./pages/shift.js')],
+  [/^\/bank$/, () => import('./pages/bank.js'), true],
+  [/^\/expenses$/, () => import('./pages/expenses.js'), true],
   [/^\/reports$/, () => import('./pages/reports.js'), true],
   [/^\/users$/, () => import('./pages/users.js'), true],
   [/^\/settings$/, () => import('./pages/settings.js'), true],
   [/^\/account$/, () => import('./pages/account.js')],
 ];
+
+/** Ids of the sidebar pages the admin hid from pharmacists. */
+export function hiddenPages() {
+  return new Set(String(state.settings.pharmacist_hidden_pages || '').split(',').filter(Boolean));
+}
+
+/** Sidebar entries the current user may see. */
+function visibleNav() {
+  if (state.user.role === 'admin') return NAV;
+  const hidden = hiddenPages();
+  return NAV.filter((n) => !n.admin && !hidden.has(n.id));
+}
+
+/** Where a pharmacist on `path` must go because the admin hid that page, or null if it is allowed.
+ *  Only list pages are blocked; detail pages (e.g. an invoice opened from the till) stay reachable. */
+function hiddenRedirect(path) {
+  if (state.user.role === 'admin') return null;
+  const hidden = hiddenPages();
+  if (!NAV.some((n) => hidden.has(n.id) && n.href.slice(1) === path)) return null;
+  return visibleNav()[0]?.href || '#/account';
+}
+
+const currentPath = () => location.hash.replace(/^#/, '').split('?')[0] || '/';
+
+function renderNav() {
+  const nav = $('#sidebar nav');
+  if (!nav) return;
+  nav.innerHTML = html`${visibleNav().map(
+    (n) => html`<a href="${n.href}" data-nav>${icon(n.icon)}<span>${n.label}</span>
+      ${n.badge ? html`<em class="nav-badge" data-badge="${n.badge}" hidden></em>` : ''}
+      ${n.key ? html`<kbd>${n.key}</kbd>` : ''}</a>`
+  )}`;
+}
+
+function markActive(path) {
+  $$('[data-nav]').forEach((a) => {
+    const href = a.getAttribute('href').slice(1);
+    const active = href === '/' ? path === '/' : path === href || path.startsWith(href + '/');
+    a.classList.toggle('active', active);
+    const badge = a.querySelector('[data-badge]')?.dataset.badge;
+    if (active && READ_ON_OPEN.includes(badge)) markBadgeSeen(badge);
+  });
+}
+
+/** Pick up the admin's changes to the pharmacist's pages without a reload. */
+let syncing = false;
+async function syncHiddenPages() {
+  if (!state.user || state.user.role === 'admin' || !$('#sidebar') || syncing) return;
+  syncing = true;
+  try {
+    const s = await GET('/api/settings');
+    if ((s.pharmacist_hidden_pages || '') === (state.settings.pharmacist_hidden_pages || '')) return;
+    state.settings = s;
+    renderNav();
+    markActive(currentPath());
+    refreshBadges();
+    const to = hiddenRedirect(currentPath());
+    if (to) location.replace(to);
+  } catch {
+  } finally {
+    syncing = false;
+  }
+}
+setInterval(syncHiddenPages, 10 * 1000);
+window.addEventListener('focus', syncHiddenPages);
+document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && syncHiddenPages());
 
 const app = document.getElementById('app');
 let cleanup = null;
@@ -95,13 +176,7 @@ function renderShell() {
     <div class="shell">
       <aside class="sidebar" id="sidebar">
         <div class="brand">${icon('pill', 28)}<div><b>${state.settings.pharmacy_name || 'الصيدلية'}</b><small>نظام الإدارة</small></div></div>
-        <nav>
-          ${NAV.filter((n) => !n.admin || u.role === 'admin').map(
-            (n) => html`<a href="${n.href}" data-nav>${icon(n.icon)}<span>${n.label}</span>
-              ${n.badge ? html`<em class="nav-badge" data-badge="${n.badge}" hidden></em>` : ''}
-              ${n.key ? html`<kbd>${n.key}</kbd>` : ''}</a>`
-          )}
-        </nav>
+        <nav></nav>
         <div class="sidebar-foot">
           <a href="#/account" class="me">${icon('user')}<span>${u.full_name}<small>${ROLE_LABELS[u.role]}</small></span></a>
           <button class="icon-btn" id="logout" title="تسجيل الخروج">${icon('logout')}</button>
@@ -122,10 +197,12 @@ function renderShell() {
       await POST('/api/logout');
     } catch {}
     state.user = null;
+    clearCritical();
     location.hash = '#/';
     renderLogin();
   });
   $('#menu-btn').addEventListener('click', () => $('#sidebar').classList.toggle('open'));
+  renderNav();
   tickClock();
   refreshBadges();
   route();
@@ -141,17 +218,19 @@ function tickClock() {
 setInterval(tickClock, 30000);
 
 export async function refreshBadges() {
+  refreshCritical();
   try {
     const d = await GET('/api/dashboard');
     const set = (k, n) => {
       const el = $(`[data-badge="${k}"]`);
       if (el) {
         el.textContent = n;
-        el.hidden = !n;
+        el.hidden = !n || (READ_ON_OPEN.includes(k) && isBadgeSeen(k));
       }
     };
     set('alerts', d.counts.expired + d.counts.expiring + d.counts.low_stock);
     set('rx', d.counts.pending_prescriptions);
+    set('needs', d.counts.order_needs);
   } catch {}
 }
 setInterval(() => state.user && refreshBadges(), 5 * 60 * 1000);
@@ -163,17 +242,19 @@ async function route() {
   // Fresh element per navigation so listeners from the previous page never leak.
   const page = old.cloneNode(false);
   old.replaceWith(page);
-  const path = location.hash.replace(/^#/, '').split('?')[0] || '/';
+  const path = currentPath();
+  // A page the admin hid from pharmacists: go to the first one they can see.
+  const to = hiddenRedirect(path);
+  if (to) return location.replace(to);
+  // Check for changes the admin made since the last check; redirects if this page was just hidden.
+  syncHiddenPages();
   if (cleanup) {
     try {
       cleanup();
     } catch {}
     cleanup = null;
   }
-  $$('[data-nav]').forEach((a) => {
-    const href = a.getAttribute('href').slice(1);
-    a.classList.toggle('active', href === '/' ? path === '/' : path === href || path.startsWith(href + '/'));
-  });
+  markActive(path);
   $('#sidebar')?.classList.remove('open');
   $('#page-actions').innerHTML = '';
   for (const [re, load, adminOnly] of ROUTES) {
@@ -204,7 +285,7 @@ export function setHeader(title, actions = '') {
 }
 
 window.addEventListener('hashchange', route);
-window.addEventListener('auth-required', () => renderLogin('انتهت الجلسة، يرجى تسجيل الدخول مرة أخرى'));
+window.addEventListener('auth-required', () => clearCritical() || renderLogin('انتهت الجلسة، يرجى تسجيل الدخول مرة أخرى'));
 document.addEventListener('keydown', (e) => {
   if (!state.user) return;
   if (e.key === 'F2') {
@@ -222,6 +303,7 @@ async function boot() {
 }
 
 (async function start() {
+  installMoneyInputs();
   try {
     const { user } = await GET('/api/me');
     state.user = user;

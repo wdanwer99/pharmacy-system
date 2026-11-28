@@ -1,6 +1,7 @@
 import { GET, POST, PUT, html, $, num, moneyH, modal, busy, toast, formData, empty, showError, dateOnly, isAdmin } from '../core.js';
 import { setHeader } from '../main.js';
 import { icon } from '../icons.js';
+import { supplierPaymentDialog, nextPaymentBadge } from './supplier-detail.js';
 
 function supplierForm(s, onSaved) {
   modal({
@@ -33,7 +34,7 @@ export default async function suppliers(root) {
   setHeader('الموردون', admin ? html`<button class="btn primary" id="add">${icon('plus')} مورد جديد</button>` : '');
   root.innerHTML = html`<div class="toolbar"><label class="check" style="margin:0"><input type="checkbox" id="all"> إظهار غير الفعالين</label></div>
     <div class="card"><div class="table-wrap"><table class="tbl">
-    <thead><tr><th>المورد</th><th>المسؤول</th><th>الهاتف</th><th class="num">أوامر الشراء</th>${admin ? html`<th class="num">إجمالي المستلم</th>` : ''}<th></th></tr></thead>
+    <thead><tr><th>المورد</th><th>المسؤول</th><th>الهاتف</th><th class="num">أوامر الشراء</th>${admin ? html`<th class="num">إجمالي المستلم</th><th class="num">المستحق له</th><th>الدفعة القادمة</th>` : ''}<th></th></tr></thead>
     <tbody id="rows"></tbody></table></div></div>`;
   let rows = [];
   async function load() {
@@ -41,16 +42,22 @@ export default async function suppliers(root) {
     $('#rows').innerHTML = rows.length
       ? rows.map((s) => html`<tr class="${s.active ? '' : 'muted-row'}"><td><b>${s.name}</b>${s.address ? html`<div class="muted"><small>${s.address}</small></div>` : ''}</td>
           <td>${s.contact_person || ''}</td><td dir="ltr" style="text-align:right">${s.phone || ''}</td>
-          <td class="num">${num(s.orders_count)}</td>${admin ? html`<td class="num">${moneyH(s.received_total)}</td>` : ''}
-          <td class="btn-row">${admin ? html`<button class="btn sm" data-edit="${s.id}">تعديل</button>` : ''}<button class="btn sm" data-orders="${s.id}">السجل</button>
+          <td class="num">${num(s.orders_count)}</td>${admin ? html`<td class="num">${moneyH(s.received_total)}</td>
+            <td class="num">${s.balance > 0.005 ? html`<b class="text-danger">${moneyH(s.balance)}</b>` : '—'}</td>
+            <td>${s.balance > 0.005 ? nextPaymentBadge(s.next_payment_date) : html`<span class="muted">—</span>`}</td>` : ''}
+          <td class="btn-row">${admin ? html`${s.balance > 0.005 ? html`<button class="btn sm primary" data-pay="${s.id}">دفعة</button>` : ''}
+              <a class="btn sm" href="#/suppliers/${s.id}">كشف حساب</a><button class="btn sm" data-edit="${s.id}">تعديل</button>`
+            : html`<button class="btn sm" data-orders="${s.id}">السجل</button>`}
             ${admin ? html`<a class="btn sm" href="#/purchases/new?supplier=${s.id}">أمر شراء</a>` : ''}</td></tr>`).join('')
-      : html`<tr><td colspan="6">${empty('لا يوجد موردون بعد')}</td></tr>`;
+      : html`<tr><td colspan="8">${empty('لا يوجد موردون بعد')}</td></tr>`;
   }
   $('#all').addEventListener('change', load);
   $('#add')?.addEventListener('click', () => supplierForm(null, load));
   $('#rows').addEventListener('click', async (e) => {
     const ed = e.target.closest('[data-edit]');
     if (ed) supplierForm(rows.find((s) => s.id === Number(ed.dataset.edit)), load);
+    const pay = e.target.closest('[data-pay]');
+    if (pay) supplierPaymentDialog(rows.find((s) => s.id === Number(pay.dataset.pay)), load);
     const or = e.target.closest('[data-orders]');
     if (or) {
       const s = await GET('/api/suppliers/' + or.dataset.orders);
@@ -59,8 +66,8 @@ export default async function suppliers(root) {
         title: `سجل المورد: ${s.name}`,
         wide: true,
         body: s.orders.length
-          ? html`<table class="tbl"><thead><tr><th>#</th><th>تاريخ الطلب</th><th>الاستلام</th><th>الحالة</th>${admin ? html`<th class="num">الإجمالي</th>` : ''}</tr></thead><tbody>
-            ${s.orders.map((o) => html`<tr class="clickable" onclick="location.hash='#/purchases/${o.id}'"><td>${o.id}</td><td>${dateOnly(o.order_date)}</td><td>${dateOnly(o.received_date) || '—'}</td><td>${ST[o.status]}</td>${admin ? html`<td class="num">${moneyH(o.total)}</td>` : ''}</tr>`)}</tbody></table>`
+          ? html`<table class="tbl"><thead><tr><th>#</th><th>تاريخ الطلب</th><th>الاستلام</th><th>الحالة</th>${admin ? html`<th class="num">الإجمالي</th><th class="num">المتبقي</th>` : ''}</tr></thead><tbody>
+            ${s.orders.map((o) => html`<tr class="clickable" onclick="location.hash='#/purchases/${o.id}'"><td>${o.id}</td><td>${dateOnly(o.order_date)}</td><td>${dateOnly(o.received_date) || '—'}</td><td>${ST[o.status]}</td>${admin ? html`<td class="num">${moneyH(o.total)}</td><td class="num">${o.status === 'received' && o.total - o.paid > 0.005 ? html`<b class="text-danger">${num(o.total - o.paid)}</b>` : '—'}</td>` : ''}</tr>`)}</tbody></table>`
           : empty('لا توجد أوامر شراء'),
       });
     }

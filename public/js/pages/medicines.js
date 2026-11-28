@@ -1,20 +1,25 @@
 // Medicines list, add/edit form, CSV import/export.
 import {
   GET, POST, PUT, html, $, num, moneyH, modal, formData, busy, toast, showError, debounce, qs, isAdmin,
-  expiryBadge, empty, downloadCsv, readSpreadsheet, today,
+  expiryBadge, empty, downloadCsv, readSpreadsheet, today, packOf, stockText, stripName, BOX, boxLabel,
 } from '../core.js';
 import { setHeader } from '../main.js';
 import { icon } from '../icons.js';
-import { listenForScanner } from '../widgets.js';
+import { listenForScanner, medicinePicker } from '../widgets.js';
 
 const FORMS = ['أقراص', 'كبسولات', 'شراب', 'معلق', 'حقن', 'مرهم', 'كريم', 'قطرة', 'بخاخ', 'تحاميل', 'محلول', 'أكياس', 'مستلزمات طبية', 'مستحضرات تجميل'];
 const UNITS = ['علبة', 'شريط', 'زجاجة', 'أمبول', 'قطعة', 'أنبوب', 'كيس'];
+
+const round2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 
 export async function openMedicineForm(med, onSaved) {
   const meta = await GET('/api/medicines/meta').catch(() => ({ categories: [], forms: [], units: [], manufacturers: [] }));
   const isNew = !med?.id;
   const m = med || {};
   const opts = (list) => [...new Set(list)].map((x) => html`<option value="${x}">`);
+  // Stock, strip price, cost and minimum are stored per strip; the form shows cost and minimum per box.
+  const n0 = packOf(m);
+  const hasStock = (m.stock || 0) + (m.expired_stock || 0) > 0;
   modal({
     title: isNew ? 'إضافة دواء جديد' : `تعديل: ${m.name}`,
     wide: true,
@@ -25,19 +30,37 @@ export async function openMedicineForm(med, onSaved) {
         <label class="field span-2"><span>الاسم العلمي</span><input name="generic_name" dir="auto" value="${m.generic_name || ''}"></label>
         <label class="field"><span>التصنيف</span><input name="category" list="dl-cat" value="${m.category || ''}" placeholder="مثال: مضادات حيوية"></label>
         <label class="field"><span>الشكل الدوائي</span><input name="form" list="dl-form" value="${m.form || ''}"></label>
-        <label class="field"><span>وحدة البيع</span><input name="unit" list="dl-unit" value="${m.unit || ''}"></label>
+        <label class="field"><span id="unit-label">وحدة البيع</span><input name="unit" list="dl-unit" value="${m.unit || ''}"></label>
         <label class="field"><span>الشركة المصنعة</span><input name="manufacturer" list="dl-man" value="${m.manufacturer || ''}"></label>
-        <label class="field"><span>سعر البيع *</span><input name="sell_price" type="number" min="0" step="any" required value="${m.sell_price ?? ''}"></label>
-        <label class="field"><span>سعر الشراء</span><input name="cost_price" type="number" min="0" step="any" value="${m.cost_price ?? ''}"></label>
-        <label class="field"><span>الحد الأدنى للمخزون (للتنبيه)</span><input name="min_stock" type="number" min="0" step="1" value="${m.min_stock ?? 5}"></label>
         <label class="field"><span>موقع الرف</span><input name="shelf" value="${m.shelf || ''}"></label>
-        <label class="check span-2" style="align-self:end"><input type="checkbox" name="requires_prescription" ${m.requires_prescription ? 'checked' : ''}> يُصرف بوصفة طبية فقط</label>
       </div>
+      <fieldset class="card card-pad" style="margin:4px 0 14px">
+        <legend class="muted">التعبئة والسعر</legend>
+        <div class="grid c3">
+          <label class="field"><span>عدد الشرائط في العلبة</span>
+            <input name="pack_size" type="number" min="1" max="1000" step="1" required value="${n0}">
+            <small class="hint">1 = الصنف يُباع كوحدة واحدة فقط. أكثر من 1 = يُباع بالعلبة وبالشريط.</small></label>
+          <label class="field pack-only"><span>سعر العلبة *</span><input name="pack_price" type="text" inputmode="decimal" autocomplete="off" data-money min="0" required value="${n0 > 1 ? m.pack_price : ''}"></label>
+          <label class="field"><span id="sell-label">سعر البيع *</span><input name="sell_price" type="text" inputmode="decimal" autocomplete="off" data-money min="0" required value="${m.sell_price ?? ''}">
+            <small class="hint pack-only">يُحسب تلقائياً = سعر العلبة ÷ عدد الشرائط، ويمكنك تغييره.</small></label>
+          <label class="field"><span id="cost-label">سعر الشراء</span><input name="cost" type="text" inputmode="decimal" autocomplete="off" data-money min="0" value="${m.cost_price != null ? round2(m.cost_price * n0) : ''}"></label>
+          <label class="field"><span id="min-label">الحد الأدنى للمخزون (للتنبيه)</span><input name="min_stock_in" type="number" min="0" step="any" value="${m.min_stock != null ? round2(m.min_stock / n0) : 5}"></label>
+          <label class="check" style="align-self:end"><input type="checkbox" name="requires_prescription" ${m.requires_prescription ? 'checked' : ''}> يُصرف بوصفة طبية فقط</label>
+        </div>
+        ${!isNew && n0 === 1 && hasStock
+          ? html`<div class="alert-box hidden" id="convert-box" style="margin-top:10px">
+              <p style="margin:0 0 6px">المخزون الحالي لهذا الصنف <b>${num((m.stock || 0) + (m.expired_stock || 0))}</b>. هل هذا العدد بالعلب أم بالشرائط؟</p>
+              <label class="check"><input type="radio" name="convert_stock" value="1" ${m.unit === 'شريط' ? '' : 'checked'}>
+                <span>بالعلب — يتحول إلى <b id="convert-to"></b> شريط، وكذلك الفواتير والوصفات السابقة</span></label>
+              <label class="check"><input type="radio" name="convert_stock" value="0" ${m.unit === 'شريط' ? 'checked' : ''}>
+                <span>بالشرائط — يبقى كما هو</span></label></div>`
+          : ''}
+      </fieldset>
       ${isNew
         ? html`<fieldset class="card card-pad" style="margin:4px 0 14px;border-style:dashed">
             <legend class="muted">الرصيد الافتتاحي (اختياري)</legend>
             <div class="grid c3">
-              <label class="field"><span>الكمية</span><input name="initial_quantity" type="number" min="0" step="1"></label>
+              <label class="field"><span id="qty-label">الكمية</span><input name="initial_quantity" type="number" min="0" step="1"></label>
               <label class="field"><span>تاريخ الانتهاء</span><input name="expiry_date" type="date" min="${today()}"></label>
               <label class="field"><span>رقم التشغيلة (Batch)</span><input name="batch_no" dir="ltr"></label>
             </div></fieldset>`
@@ -56,10 +79,68 @@ export async function openMedicineForm(med, onSaved) {
           $('[name=generic_name]', r).focus();
         }
       });
+      const f = $('#mf', r).elements;
+      const packN = () => Math.max(1, Math.floor(Number(f.pack_size.value)) || 1);
+      const converting = () => !!f.convert_stock && f.convert_stock.value === '1';
+      // The strip price follows the box price until the admin types a strip price of their own.
+      let stripTouched = n0 > 1 && m.sell_price !== round2(m.pack_price / n0);
+      const autoStrip = () => {
+        const n = packN();
+        if (n > 1 && !stripTouched && Number(f.pack_price.value) > 0) f.sell_price.value = round2(f.pack_price.value / n);
+      };
+      // A medicine without boxes that gets them: start from its old prices, read as box or strip prices
+      // depending on whether its stock was counted in boxes.
+      const fromOld = () => {
+        if (isNew || n0 > 1 || packN() === 1) return;
+        const n = packN();
+        const asBoxes = !f.convert_stock || converting();
+        stripTouched = !asBoxes;
+        f.pack_price.value = asBoxes ? m.sell_price || '' : round2(m.sell_price * n) || '';
+        f.sell_price.value = asBoxes ? round2(m.sell_price / n) || '' : m.sell_price || '';
+        f.cost.value = asBoxes ? m.cost_price ?? '' : round2((m.cost_price || 0) * n);
+        f.min_stock_in.value = asBoxes ? m.min_stock ?? 0 : round2((m.min_stock || 0) / n);
+      };
+      let shownPack = n0 > 1;
+      const paint = () => {
+        const n = packN();
+        const pack = n > 1;
+        r.querySelectorAll('.pack-only').forEach((el) => el.classList.toggle('hidden', !pack));
+        f.pack_price.disabled = !pack;
+        $('#sell-label', r).textContent = pack ? 'سعر الشريط *' : 'سعر البيع *';
+        $('#unit-label', r).textContent = pack ? 'الوحدة الصغرى (داخل العلبة)' : 'وحدة البيع';
+        $('#cost-label', r).textContent = pack ? 'سعر شراء العلبة' : 'سعر الشراء';
+        $('#min-label', r).textContent = pack ? 'الحد الأدنى للمخزون (بالعلب)' : 'الحد الأدنى للمخزون (للتنبيه)';
+        if ($('#qty-label', r)) $('#qty-label', r).textContent = pack ? `الكمية (علب × ${n})` : 'الكمية';
+        if (pack && (!f.unit.value.trim() || f.unit.value.trim() === BOX)) f.unit.value = 'شريط';
+        const box = $('#convert-box', r);
+        if (box) {
+          box.classList.toggle('hidden', !pack);
+          $('#convert-to', r).textContent = num(((m.stock || 0) + (m.expired_stock || 0)) * n);
+          r.querySelectorAll('[name=convert_stock]').forEach((x) => (x.disabled = !pack));
+        }
+        if (pack !== shownPack) {
+          shownPack = pack;
+          if (pack) fromOld();
+        }
+        autoStrip();
+      };
+      f.pack_size.addEventListener('input', paint);
+      f.pack_price.addEventListener('input', autoStrip);
+      f.sell_price.addEventListener('input', () => (stripTouched = true));
+      r.querySelectorAll('[name=convert_stock]').forEach((x) => x.addEventListener('change', fromOld));
+      paint();
+
       $('#mf', r).addEventListener('submit', (e) => {
         e.preventDefault();
-        const d = formData(e.target);
+        const { cost, min_stock_in, ...d } = formData(e.target);
         if (Number(d.initial_quantity) > 0 && !d.expiry_date) return toast('أدخل تاريخ الانتهاء للرصيد الافتتاحي', 'error');
+        const n = packN();
+        d.pack_size = n;
+        d.min_stock = Math.round((Number(min_stock_in) || 0) * n);
+        if (n > 1) d.pack_cost_price = cost;
+        else d.cost_price = cost;
+        if (d.initial_quantity) d.initial_quantity = Number(d.initial_quantity) * n;
+        d.convert_stock = converting();
         busy(e.submitter, async () => {
           const saved = isNew ? await POST('/api/medicines', d) : await PUT('/api/medicines/' + m.id, { ...d, active: m.active });
           toast('تم الحفظ');
@@ -76,6 +157,7 @@ const CSV_COLUMNS = [
   ['name', 'الاسم'], ['generic_name', 'الاسم العلمي'], ['barcode', 'الباركود'], ['category', 'التصنيف'],
   ['form', 'الشكل'], ['unit', 'الوحدة'], ['sell_price', 'سعر البيع'], ['cost_price', 'سعر الشراء'],
   ['min_stock', 'الحد الأدنى'], ['requires_prescription', 'بوصفة (1/0)'], ['quantity', 'الكمية'], ['expiry_date', 'تاريخ الانتهاء'],
+  ['pack_size', 'عدد الشرائط في العلبة'], ['unit_price', 'سعر الشريط'],
 ];
 const CSV_LABELS = CSV_COLUMNS.map(([, label]) => label);
 
@@ -94,6 +176,99 @@ function csvToRows(rows) {
     .map((cells) => Object.fromEntries(CSV_COLUMNS.map(([key]) => [key, (cells[index[key]] ?? '').trim()])));
 }
 
+/**
+ * Give barcodes to many medicines quickly: the medicines without a barcode come up one at a time, and scanning
+ * the box (USB scanner or a phone scanner app, which types the code and presses Enter) saves it and moves on.
+ * The search box picks any other medicine, e.g. to replace a wrong barcode.
+ */
+async function barcodeDialog(onSaved) {
+  let queue;
+  try {
+    queue = await GET('/api/medicines' + qs({ filter: 'no_barcode', limit: 5000 }));
+  } catch (err) {
+    return showError(err);
+  }
+  const done = new Set();
+  let i = 0;
+  let saved = 0;
+  let saving = false;
+  const nextInQueue = () => {
+    while (i < queue.length && done.has(queue[i].id)) i++;
+    return queue[i] || null;
+  };
+  let current = nextInQueue();
+
+  const { root: r } = modal({
+    title: 'ربط الباركود بالأدوية',
+    body: html`
+      <p class="muted">امسح باركود علبة الدواء الظاهر أدناه (بالماسح أو بتطبيق الهاتف). يُحفظ مباشرة ويظهر الدواء التالي الذي ليس له باركود.</p>
+      <div class="card card-pad" id="bc-current" style="margin-bottom:12px"></div>
+      <label class="field"><span>الباركود</span><input id="bc-code" dir="ltr" autocomplete="off" placeholder="امسح الباركود هنا"></label>
+      <div id="bc-msg" role="status" style="min-height:1.5em"></div>
+      <div class="btn-row" style="margin:8px 0 16px">
+        <button class="btn" type="button" id="bc-skip">تخطي هذا الدواء</button>
+        <span class="muted" id="bc-count"></span>
+      </div>
+      <label class="field"><span>أو ابحث عن دواء آخر (لإضافة أو تغيير باركوده)</span>
+        <input id="bc-find" placeholder="اكتب اسم الدواء…"></label>`,
+  });
+  const code = $('#bc-code', r);
+  const msg = (text, cls) => ($('#bc-msg', r).innerHTML = html`<span class="${cls}">${text}</span>`);
+
+  function show() {
+    const m = current;
+    $('#bc-current', r).innerHTML = m
+      ? html`<b style="font-size:1.15em">${m.name}</b>
+          <div class="muted"><small>${[m.generic_name, m.form, m.unit].filter(Boolean).join(' · ')}</small></div>
+          ${m.barcode ? html`<div class="muted"><small>الباركود الحالي: <span dir="ltr">${m.barcode}</span></small></div>` : ''}`
+      : html`<b>انتهت القائمة — لا توجد أدوية أخرى بدون باركود</b>`;
+    const left = queue.slice(i).filter((m) => !done.has(m.id)).length;
+    $('#bc-count', r).textContent = `تم حفظ ${saved} — المتبقي ${left}`;
+    code.disabled = !m;
+    $('#bc-skip', r).disabled = !m;
+    code.value = '';
+    if (m) code.focus();
+  }
+
+  function advance() {
+    if (current && current === queue[i]) i++;
+    current = nextInQueue();
+    show();
+  }
+
+  code.addEventListener('keydown', async (e) => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    const value = code.value.trim();
+    if (!value || !current || saving) return;
+    saving = true;
+    try {
+      const m = await PUT(`/api/medicines/${current.id}/barcode`, { barcode: value });
+      done.add(m.id);
+      saved++;
+      msg(`✓ ${m.name}: ${m.barcode}`, 'text-ok');
+      onSaved();
+      advance();
+    } catch (err) {
+      msg(err.message, 'text-danger');
+      code.value = '';
+      code.focus();
+    } finally {
+      saving = false;
+    }
+  });
+  $('#bc-skip', r).addEventListener('click', () => {
+    msg('', '');
+    advance();
+  });
+  medicinePicker($('#bc-find', r), (m) => {
+    current = m;
+    msg('', '');
+    show();
+  });
+  show();
+}
+
 function importDialog(onDone) {
   modal({
     title: 'استيراد الأدوية من ملف Excel',
@@ -104,6 +279,12 @@ function importDialog(onDone) {
       <p class="muted">الحقل المطلوب: الاسم فقط. الصنف بدون سعر بيع يُحفظ بسعر 0 ولا يمكن بيعه حتى تحدد سعره (فلتر "بدون سعر").
         الكمية بدون تاريخ انتهاء تُضاف بتاريخ مؤقت بعد سنة — صحّحه من صفحة الدواء. التاريخ بصيغة YYYY-MM-DD.
         الأصناف الموجودة (بنفس الباركود) سيتم تحديثها، والأسعار الفارغة لا تغيّر أسعارها الحالية.</p>
+      <p class="muted"><b>العلب والشرائط:</b> اكتب في "عدد الشرائط في العلبة" عدد الشرائط (اتركه فارغاً أو 1 للأصناف التي لا تُباع بالشريط).
+        عندها يكون سعر البيع وسعر الشراء والكمية والحد الأدنى <b>للعلبة</b>، و"سعر الشريط" اختياري (الافتراضي = سعر العلبة ÷ عدد الشرائط).
+        إذا أعطيت عدد شرائط لصنف موجود له مخزون بدون شرائط، يُعتبر مخزونه الحالي بالعلب ويُحوّل إلى شرائط.</p>
+      <label class="check" style="align-items:flex-start"><input type="checkbox" id="no-qty">
+        <span><b>بدون الكميات</b> — استيراد الأدوية وأسعارها فقط وتجاهل عمودي الكمية وتاريخ الانتهاء.
+        استخدمه عندما ستُضاف الكميات من نفس الملف عبر أمر شراء، حتى لا يتكرر المخزون.</span></label>
       <div class="btn-row" style="margin-bottom:12px">
         <button class="btn" type="button" id="tpl">${icon('download')} تنزيل نموذج فارغ</button>
         <input type="file" id="csv-file" accept=".xlsx,.xls,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" style="max-width:340px">
@@ -111,7 +292,10 @@ function importDialog(onDone) {
       <div id="preview"></div>`,
     onMount(r, close) {
       $('#tpl', r).addEventListener('click', () =>
-        downloadCsv('نموذج-الأدوية.csv', CSV_LABELS, [['Panadol 500mg', 'Paracetamol', '6281234567890', 'مسكنات', 'أقراص', 'علبة', '1500', '1000', '10', '0', '50', today(365)]])
+        downloadCsv('نموذج-الأدوية.csv', CSV_LABELS, [
+          ['Panadol 500mg', 'Paracetamol', '6281234567890', 'مسكنات', 'أقراص', 'علبة', '1500', '1000', '10', '0', '50', today(365), '', ''],
+          ['Amoxil 500mg', 'Amoxicillin', '6281234567891', 'مضادات حيوية', 'كبسولات', 'شريط', '5000', '3500', '2', '1', '20', today(365), '10', '550'],
+        ])
       );
       $('#csv-file', r).addEventListener('change', async (e) => {
         const file = e.target.files[0];
@@ -133,10 +317,13 @@ function importDialog(onDone) {
           <button class="btn primary" id="do-import" style="margin-top:12px">استيراد ${data.length} صنف</button>`;
         $('#do-import', r).addEventListener('click', (ev) =>
           busy(ev.target, async () => {
-            const res = await POST('/api/medicines/import', { rows: data });
+            // "Without quantities": the stock will come from a purchase order made from the same file.
+            const rows = $('#no-qty', r).checked ? data.map((d) => ({ ...d, quantity: '', expiry_date: '' })) : data;
+            const res = await POST('/api/medicines/import', { rows });
             const notes = [
               res.no_price ? `${res.no_price} صنف بدون سعر بيع (لن يُباع حتى تحدد سعره)` : '',
               res.placeholder_expiry ? `${res.placeholder_expiry} رصيد بتاريخ انتهاء مؤقت (${today(365)}) يجب تصحيحه` : '',
+              res.converted ? `${res.converted} صنف تحوّل مخزونه من علب إلى شرائط` : '',
             ].filter(Boolean);
             toast([`تم: ${res.created} جديد، ${res.updated} محدث، ${res.stocked} رصيد مضاف`, ...notes].join('\n'), notes.length ? 'warn' : undefined);
             close();
@@ -148,38 +335,179 @@ function importDialog(onDone) {
   });
 }
 
+// Clear stock (or medicines + stock) before a fresh import. The server refuses once any sale exists.
+function resetDialog(onDone) {
+  modal({
+    title: 'حذف المخزون للبدء باستيراد جديد',
+    body: html`<form id="reset-form">
+      <label class="check" style="align-items:flex-start"><input type="radio" name="mode" value="stock" checked>
+        <span><b>حذف المخزون فقط</b> — تُحذف كل الكميات والتشغيلات وسجل حركتها. تبقى الأدوية بأسمائها وأسعارها،
+        ثم استورد ملفاً فيه الكميات فيُضاف المخزون من جديد.</span></label>
+      <label class="check" style="align-items:flex-start"><input type="radio" name="mode" value="all">
+        <span><b>حذف الأدوية والمخزون (بداية من الصفر)</b> — تُحذف كل الأدوية والمخزون وأوامر الشراء.</span></label>
+      <div class="alert-box" style="margin:12px 0">متاح فقط قبل تسجيل أي عملية بيع. تُؤخذ نسخة احتياطية تلقائياً قبل الحذف
+        (تظهر في الإعدادات ← النسخ الاحتياطي). لا يمكن التراجع إلا باستعادة تلك النسخة.</div>
+      <label class="field"><span>اكتب كلمة <b>حذف</b> للتأكيد</span><input name="confirm" autocomplete="off" required></label>
+      <button class="btn danger" type="submit">${icon('trash')} حذف</button></form>`,
+    onMount(r, close) {
+      $('#reset-form', r).addEventListener('submit', (e) => {
+        e.preventDefault();
+        const body = formData(e.target);
+        busy(e.submitter, async () => {
+          const res = await POST('/api/inventory/reset', body);
+          toast(res.mode === 'all'
+            ? `تم حذف ${res.medicines} دواء و${res.batches} تشغيلة و${res.purchase_orders} أمر شراء`
+            : `تم حذف ${res.batches} تشغيلة — الأدوية باقية`);
+          close();
+          onDone();
+        });
+      });
+    },
+  });
+}
+
+/** Page links: « 1 … 4 5 [6] 7 8 … 20 » */
+// Stock count: the admin types what is really on the shelf; the server records the difference.
+async function stockDialog(id, onSaved) {
+  let m;
+  try {
+    m = await GET('/api/medicines/' + id);
+  } catch (err) {
+    return showError(err);
+  }
+  const n = packOf(m);
+  const hasValidBatch = m.batches.some((b) => b.expiry_date >= today());
+  const boxes = Math.floor(m.stock / n);
+  modal({
+    title: 'تعديل الكمية — ' + m.name,
+    body: html`<form id="stf">
+      <p style="margin-top:0">الكمية الصالحة في النظام: <b>${stockText(m.stock, m)}</b></p>
+      ${m.expired_stock > 0 ? html`<div class="alert-box warn">الكمية المنتهية الصلاحية (${num(m.expired_stock)}) لا تدخل في هذا العد، وتُتلف من صفحة الدواء.</div>` : ''}
+      <div class="grid c2">
+        ${n > 1
+          ? html`<label class="field"><span>العدد الفعلي — ${BOX} (${n} ${stripName(m)})</span><input name="boxes" type="number" min="0" step="1" value="${boxes}" required autofocus></label>
+            <label class="field"><span>+ ${stripName(m)} منفردة</span><input name="strips" type="number" min="0" step="1" value="${m.stock - boxes * n}"></label>`
+          : html`<label class="field"><span>العدد الفعلي على الرف</span><input name="boxes" type="number" min="0" step="1" value="${m.stock}" required autofocus></label>`}
+      </div>
+      <p class="muted" id="st-diff" style="margin-top:0">لا يوجد تغيير</p>
+      ${hasValidBatch ? '' : html`<label class="field hidden" id="st-exp"><span>تاريخ الانتهاء للكمية المضافة *</span><input name="expiry_date" type="date" min="${today()}"></label>`}
+      <label class="field"><span>السبب (اختياري)</span><input name="reason" placeholder="تعديل جرد" list="st-reasons">
+        <datalist id="st-reasons"><option value="تعديل جرد"><option value="تالف"><option value="مفقود"><option value="إرجاع للمورد"><option value="استخدام داخلي"></datalist></label>
+      <button class="btn primary">حفظ</button></form>`,
+    onMount(r, close) {
+      const f = $('#stf', r);
+      const target = () => (Number(f.boxes.value) || 0) * n + (n > 1 ? Number(f.strips.value) || 0 : 0);
+      const update = () => {
+        const d = target() - m.stock;
+        const el = $('#st-diff', r);
+        el.textContent = d === 0 ? 'لا يوجد تغيير' : d > 0 ? `سيُضاف ${stockText(d, m)}` : `سيُخصم ${stockText(-d, m)}`;
+        el.className = d === 0 ? 'muted' : d > 0 ? 'text-ok' : 'text-danger';
+        const exp = $('#st-exp', r);
+        if (exp) {
+          exp.classList.toggle('hidden', d <= 0);
+          f.expiry_date.required = d > 0;
+        }
+      };
+      f.addEventListener('input', update);
+      f.boxes.select();
+      f.addEventListener('submit', (e) => {
+        e.preventDefault();
+        if (target() === m.stock) return close();
+        busy(e.submitter, async () => {
+          await POST(`/api/medicines/${m.id}/stock`, { quantity: target(), reason: f.reason.value, expiry_date: f.expiry_date?.value });
+          toast('تم تعديل الكمية');
+          close();
+          onSaved();
+        });
+      });
+    },
+  });
+}
+
+function pager({ page, pages, total, page_size }) {
+  if (!total) return '';
+  const from = (page - 1) * page_size + 1;
+  const to = Math.min(page * page_size, total);
+  const nums = [...new Set([1, page - 2, page - 1, page, page + 1, page + 2, pages])].filter((n) => n >= 1 && n <= pages).sort((a, b) => a - b);
+  const links = nums.flatMap((n, i) => [
+    i && n - nums[i - 1] > 1 ? html`<span class="muted">…</span>` : '',
+    html`<button class="btn sm ${n === page ? 'primary' : ''}" data-page="${n}" ${n === page ? 'aria-current="page"' : ''}>${n}</button>`,
+  ]);
+  return html`<span class="muted">عرض ${from}–${to} من ${total}</span><span class="spacer"></span>
+    ${pages > 1 ? html`<button class="btn sm" data-page="${page - 1}" ${page <= 1 ? 'disabled' : ''}>السابق</button>${links}
+      <button class="btn sm" data-page="${page + 1}" ${page >= pages ? 'disabled' : ''}>التالي</button>` : ''}`;
+}
+
+const PAGE_SIZE = 50;
+
+/** Sell price cell: editable for the admin. A medicine with boxes has a box price and a strip price. */
+function priceCell(m) {
+  const n = packOf(m);
+  const input = (field, value, label) => html`<input class="price-edit" type="text" inputmode="decimal" autocomplete="off" data-money min="0"
+    value="${value || ''}" data-price="${m.id}" data-field="${field}" placeholder="السعر" title="اكتب السعر الجديد ثم اضغط Enter"
+    aria-label="${label} ${m.name}">`;
+  if (!isAdmin()) {
+    return n > 1
+      ? html`${moneyH(m.pack_price)} <small class="muted">/ ${boxLabel(m)}</small><div><small class="muted">${num(m.sell_price)} / ${stripName(m)}</small></div>`
+      : moneyH(m.sell_price);
+  }
+  if (n === 1) {
+    return html`${input('sell_price', m.sell_price, 'سعر بيع')}<div class="muted"><small>شراء: ${num(m.cost_price)}</small></div>`;
+  }
+  return html`<div class="pack-prices">
+      <label><small class="muted">${boxLabel(m)}</small>${input('pack_price', m.pack_price, 'سعر علبة')}</label>
+      <label><small class="muted">${stripName(m)}</small>${input('sell_price', m.sell_price, 'سعر شريط')}</label></div>
+    <div class="muted"><small>شراء العلبة: ${num(m.cost_price * n)}</small></div>`;
+}
+
 export default async function medicines(root) {
   setHeader('الأدوية والمخزون', html`
     ${isAdmin() ? html`<button class="btn primary" id="add">${icon('plus')} إضافة دواء</button>
-      <button class="btn" id="import">استيراد من Excel</button>` : ''}
-    <button class="btn" id="export">${icon('download')} تصدير</button>`);
+      <button class="btn" id="import">استيراد من Excel</button>
+      <button class="btn" id="assign-barcodes" title="امسح باركود الأدوية واحداً تلو الآخر">${icon('barcode')} ربط الباركود</button>
+      <a class="btn" href="#/medicines/split" title="تقسيم العلب والكراتين إلى شرائط لبيعها بالشريط">البيع بالشريط</a>` : ''}
+    <button class="btn" id="export">${icon('download')} تصدير</button>
+    ${isAdmin() ? html`<button class="btn danger-outline" id="reset">${icon('trash')} حذف المخزون</button>` : ''}`);
 
   const params = new URLSearchParams(location.hash.split('?')[1] || '');
   let filter = params.get('filter') || '';
   let q = '';
   let rows = [];
+  let page = 1;
+  const listQuery = () => ({ q, filter, inactive: $('#inactive', root).checked ? '1' : '' });
 
   root.innerHTML = html`
     <div class="toolbar">
       <input type="search" id="q" class="search" placeholder="بحث بالاسم أو الاسم العلمي أو الباركود…">
       <div class="seg" id="filters">
-        <button data-f="">الكل</button><button data-f="low">مخزون منخفض</button><button data-f="out">نفد من المخزون</button><button data-f="no_price">بدون سعر</button>
+        <button data-f="">الكل</button><button data-f="low">مخزون منخفض</button><button data-f="out">نفد من المخزون</button><button data-f="no_price">بدون سعر</button><button data-f="no_barcode">بدون باركود</button>
       </div>
       <label class="check" style="margin:0"><input type="checkbox" id="inactive"> إظهار الموقوفة</label>
       <span class="spacer"></span><span class="muted" id="count"></span>
     </div>
     <div class="card"><div class="table-wrap"><table class="tbl">
       <thead><tr><th>الاسم</th><th>الباركود</th><th>التصنيف</th><th class="num">سعر البيع</th><th class="num">المخزون</th><th>أقرب انتهاء</th><th></th></tr></thead>
-      <tbody id="rows"></tbody></table></div></div>`;
+      <tbody id="rows"></tbody></table></div></div>
+    <div class="pager" id="pager"></div>`;
+
+  // Search, filters and the "show inactive" box start again from page 1.
+  const reload = () => {
+    page = 1;
+    return load();
+  };
 
   async function load() {
+    let res;
     try {
-      rows = await GET('/api/medicines' + qs({ q, filter, inactive: $('#inactive', root).checked ? '1' : '' }));
+      res = await GET('/api/medicines' + qs({ ...listQuery(), page, page_size: PAGE_SIZE }));
     } catch (err) {
       return showError(err);
     }
+    rows = res.rows;
+    page = res.page;
     $$filters();
-    $('#count', root).textContent = `${rows.length} صنف`;
+    $('#count', root).textContent = `${res.total} صنف`;
+    $('#pager', root).innerHTML = pager(res);
     $('#rows', root).innerHTML = rows.length
       ? rows
           .map(
@@ -188,10 +516,14 @@ export default async function medicines(root) {
               ${m.sell_price > 0 ? '' : html`<span class="badge danger">بدون سعر</span>`}
               ${m.active ? '' : html`<span class="badge">موقوف</span>`}
               <div class="muted"><small>${[m.generic_name, m.form, m.unit].filter(Boolean).join(' · ')}</small></div></td>
-            <td dir="ltr" style="text-align:right">${m.barcode || ''}</td>
+            <td dir="ltr" style="text-align:right">${isAdmin()
+              ? html`<input class="barcode-edit" dir="ltr" autocomplete="off" value="${m.barcode || ''}" data-barcode="${m.id}"
+                  placeholder="+ باركود" title="امسح الباركود أو اكتبه ثم اضغط Enter" aria-label="باركود ${m.name}">`
+              : m.barcode || ''}</td>
             <td>${m.category || ''}</td>
-            <td class="num">${moneyH(m.sell_price)}</td>
-            <td class="num"><span class="badge ${m.stock <= 0 ? 'danger' : m.stock <= m.min_stock ? 'warn' : 'ok'}">${num(m.stock)}</span>
+            <td class="num">${priceCell(m)}</td>
+            <td class="num"><span class="badge ${m.stock <= 0 ? 'danger' : m.stock <= m.min_stock ? 'warn' : 'ok'}">${stockText(m.stock, m)}</span>
+              ${isAdmin() ? html`<button class="icon-btn" data-stock="${m.id}" title="تعديل الكمية" aria-label="تعديل كمية ${m.name}">${icon('edit', 16)}</button>` : ''}
               ${m.expired_stock > 0 ? html`<div><small class="text-danger">منتهي: ${num(m.expired_stock)}</small></div>` : ''}</td>
             <td>${expiryBadge(m.nearest_expiry)}</td>
             <td>${isAdmin() ? html`<button class="btn sm" data-edit="${m.id}">تعديل</button>` : ''}</td>
@@ -205,23 +537,134 @@ export default async function medicines(root) {
 
   $('#q', root).addEventListener('input', debounce((e) => {
     q = e.target.value.trim();
-    load();
+    reload();
   }));
   $('#q', root).addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
       e.preventDefault();
       q = e.target.value.trim();
-      load();
+      reload();
     }
   });
-  $('#inactive', root).addEventListener('change', load);
+  $('#inactive', root).addEventListener('change', reload);
   $('#filters', root).addEventListener('click', (e) => {
     const b = e.target.closest('[data-f]');
     if (!b) return;
     filter = b.dataset.f;
-    load();
+    reload();
   });
+  $('#pager', root).addEventListener('click', (e) => {
+    const b = e.target.closest('[data-page]');
+    if (!b || b.disabled) return;
+    page = Number(b.dataset.page);
+    load().then(() => root.scrollIntoView({ block: 'start' }));
+  });
+  // Admin quick price edit: Enter (or leaving the box) saves, Esc puts the old price back.
+  // data-field: sell_price (strip price, or the only price) or pack_price (box price).
+  async function savePrice(input) {
+    const m = rows.find((x) => x.id === Number(input.dataset.price));
+    if (!m || input.classList.contains('saving')) return;
+    const field = input.dataset.field || 'sell_price';
+    const value = Number(input.value);
+    if (input.value === '' || value === m[field]) {
+      input.value = m[field] || '';
+      return;
+    }
+    if (!(value > 0)) {
+      toast('السعر يجب أن يكون أكبر من صفر', 'error');
+      input.value = m[field] || '';
+      return;
+    }
+    input.classList.add('saving');
+    try {
+      const updated = await PUT(`/api/medicines/${m.id}/price`, { [field]: value });
+      const what = packOf(m) > 1 ? (field === 'pack_price' ? ` (${BOX})` : ` (${stripName(m)})`) : '';
+      const notes = [`تم تغيير سعر "${m.name}"${what} من ${num(m[field])} إلى ${num(updated[field])}`];
+      if (field === 'pack_price' && updated.sell_price !== m.sell_price) {
+        notes.push(`وسعر ${stripName(m)} إلى ${num(updated.sell_price)}`);
+      }
+      toast(notes.join('\n'));
+      Object.assign(m, { sell_price: updated.sell_price, pack_price: updated.pack_price });
+      input.closest('td').querySelectorAll('[data-field]').forEach((x) => (x.value = m[x.dataset.field] || ''));
+      input.classList.add('saved');
+      setTimeout(() => input.classList.remove('saved'), 1500);
+      if (filter === 'no_price') load();
+    } catch (err) {
+      showError(err);
+      input.value = m[field] || '';
+    } finally {
+      input.classList.remove('saving');
+    }
+  }
+  $('#rows', root).addEventListener('keydown', (e) => {
+    const input = e.target.closest('[data-price]');
+    if (!input) return;
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      input.blur(); // saves through the change/blur handler below
+    } else if (e.key === 'Escape') {
+      const m = rows.find((x) => x.id === Number(input.dataset.price));
+      input.value = m?.[input.dataset.field || 'sell_price'] || '';
+      input.blur();
+    }
+  });
+  $('#rows', root).addEventListener('focusout', (e) => {
+    if (e.target.matches?.('[data-price]')) savePrice(e.target);
+    if (e.target.matches?.('[data-barcode]')) saveBarcode(e.target);
+  });
+
+  // Admin quick barcode: scan (or type + Enter) into a row's barcode box; it saves and the next row's box
+  // gets the focus, so a whole page can be scanned one box after another. Esc puts the old barcode back.
+  async function saveBarcode(input) {
+    const m = rows.find((x) => x.id === Number(input.dataset.barcode));
+    if (!m || input.classList.contains('saving')) return;
+    const value = input.value.trim();
+    if (value === (m.barcode || '')) return;
+    if (!value) {
+      toast('لحذف الباركود استخدم زر "تعديل"', 'error');
+      input.value = m.barcode || '';
+      return;
+    }
+    input.classList.add('saving');
+    try {
+      const updated = await PUT(`/api/medicines/${m.id}/barcode`, { barcode: value });
+      m.barcode = updated.barcode;
+      input.value = m.barcode;
+      toast(`تم حفظ باركود "${m.name}"`);
+      input.classList.add('saved');
+      setTimeout(() => input.classList.remove('saved'), 1500);
+    } catch (err) {
+      showError(err);
+      input.value = m.barcode || '';
+    } finally {
+      input.classList.remove('saving');
+    }
+  }
+  // A scan replaces the barcode in the box instead of being added after it.
+  $('#rows', root).addEventListener('focusin', (e) => {
+    if (e.target.matches?.('[data-barcode]')) e.target.select();
+  });
+  $('#rows', root).addEventListener('keydown', (e) => {
+    const input = e.target.closest('[data-barcode]');
+    if (!input) return;
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      const all = [...root.querySelectorAll('#rows [data-barcode]')];
+      const next = all[all.indexOf(input) + 1];
+      if (next) next.focus(); // moving the focus saves this one through the focusout handler
+      else input.blur();
+    } else if (e.key === 'Escape') {
+      const m = rows.find((x) => x.id === Number(input.dataset.barcode));
+      input.value = m?.barcode || '';
+      input.blur();
+    }
+  });
+
   $('#rows', root).addEventListener('click', (e) => {
+    if (e.target.matches('[data-barcode]')) return e.target.select(); // a click would otherwise drop the selection
+    if (e.target.closest('[data-price]')) return; // editing in the row, not opening the medicine
+    const stock = e.target.closest('[data-stock]');
+    if (stock) return stockDialog(Number(stock.dataset.stock), load);
     const edit = e.target.closest('[data-edit]');
     if (edit) {
       const m = rows.find((x) => x.id === Number(edit.dataset.edit));
@@ -231,18 +674,32 @@ export default async function medicines(root) {
     if (tr) location.hash = '#/medicines/' + tr.dataset.id;
   });
   $('#add')?.addEventListener('click', () => openMedicineForm(null, (m) => (location.hash = '#/medicines/' + m.id)));
-  $('#import')?.addEventListener('click', () => importDialog(load));
-  $('#export').addEventListener('click', () =>
-    downloadCsv(`الأدوية-${today()}.csv`,
-      ['الاسم', 'الاسم العلمي', 'الباركود', 'التصنيف', 'الشكل', 'الوحدة', 'سعر البيع', ...(isAdmin() ? ['سعر الشراء'] : []), 'المخزون', 'الحد الأدنى', 'أقرب انتهاء'],
-      rows.map((m) => [m.name, m.generic_name, m.barcode, m.category, m.form, m.unit, m.sell_price, ...(isAdmin() ? [m.cost_price] : []), m.stock, m.min_stock, m.nearest_expiry]))
+  $('#import')?.addEventListener('click', () => importDialog(reload));
+  $('#assign-barcodes')?.addEventListener('click', () => barcodeDialog(load));
+  $('#reset')?.addEventListener('click', () => resetDialog(reload));
+  // Export every medicine matching the current search/filter, not just the page on screen.
+  $('#export').addEventListener('click', (e) =>
+    busy(e.currentTarget, async () => {
+      const all = await GET('/api/medicines' + qs({ ...listQuery(), limit: 5000 }));
+      // Like the import file: for a medicine with boxes, prices and the minimum are per box, stock is in strips.
+      const round2 = (x) => Math.round(x * 100) / 100;
+      downloadCsv(`الأدوية-${today()}.csv`,
+        ['الاسم', 'الاسم العلمي', 'الباركود', 'التصنيف', 'الشكل', 'الوحدة', 'سعر البيع', ...(isAdmin() ? ['سعر الشراء'] : []),
+          'عدد الشرائط في العلبة', 'سعر الشريط', 'المخزون (بالوحدة الصغرى)', 'الحد الأدنى', 'أقرب انتهاء'],
+        all.map((m) => {
+          const n = packOf(m);
+          return [m.name, m.generic_name, m.barcode, m.category, m.form, m.unit, n > 1 ? m.pack_price : m.sell_price,
+            ...(isAdmin() ? [round2(m.cost_price * n)] : []), n > 1 ? n : '', n > 1 ? m.sell_price : '', m.stock,
+            round2(m.min_stock / n), m.nearest_expiry];
+        }));
+    })
   );
 
   // Scanning on this page searches for the scanned barcode.
   const stop = listenForScanner((code) => {
     $('#q', root).value = code;
     q = code;
-    load();
+    reload();
   });
   await load();
   $('#q', root).focus();

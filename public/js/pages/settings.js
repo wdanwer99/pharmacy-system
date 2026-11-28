@@ -1,11 +1,13 @@
 import { GET, POST, PUT, html, $, busy, toast, formData, state, dateTime } from '../core.js';
-import { setHeader } from '../main.js';
+import { setHeader, NAV, hiddenPages } from '../main.js';
 import { printReceipt } from '../receipt.js';
 import { icon } from '../icons.js';
 
 export default async function settings(root) {
   setHeader('الإعدادات والنسخ الاحتياطي');
   const s = await GET('/api/settings');
+  state.settings = s;
+  const hidden = hiddenPages();
   root.innerHTML = html`
     <div class="cards c2">
       <form class="card" id="sf">
@@ -21,6 +23,7 @@ export default async function settings(root) {
               <option value="80" ${s.receipt_width_mm === '80' ? 'selected' : ''}>80 مم</option>
               <option value="58" ${s.receipt_width_mm === '58' ? 'selected' : ''}>58 مم</option></select></label>
             <label class="field"><span>التنبيه قبل انتهاء الصلاحية بـ (يوم)</span><input name="expiry_alert_days" type="number" min="1" value="${s.expiry_alert_days || 90}"></label>
+            <label class="field"><span>تنبيه عاجل منبثق قبل انتهاء الصلاحية بـ (يوم)</span><input name="critical_expiry_days" type="number" min="1" value="${s.critical_expiry_days || 7}"></label>
           </div>
           <label class="field"><span>رسالة أسفل الفاتورة</span><input name="receipt_footer" value="${s.receipt_footer || ''}"></label>
           <div class="btn-row"><button class="btn primary">حفظ الإعدادات</button><button type="button" class="btn" id="test-print">${icon('print')} طباعة فاتورة تجريبية</button></div>
@@ -35,6 +38,17 @@ export default async function settings(root) {
           <div class="table-wrap"><table class="tbl"><thead><tr><th>الملف</th><th>الحجم</th><th></th></tr></thead><tbody id="backups"></tbody></table></div>
         </div>
       </div>
+      <form class="card" id="pf">
+        <header><h3>صفحات الصيدلي في القائمة الجانبية</h3></header>
+        <div class="card-pad">
+          <p class="muted" style="margin-top:0">اختر الصفحات التي تظهر للصيدلي. الصفحات غير المحددة تختفي من قائمته ولا يمكنه فتحها.</p>
+          <div class="grid c2">
+            ${NAV.filter((n) => !n.admin).map((n) => html`<label class="check"><input type="checkbox" name="page" value="${n.id}"
+              ${hidden.has(n.id) ? '' : 'checked'}> ${icon(n.icon, 18)} ${n.label}</label>`)}
+          </div>
+          <div class="btn-row"><button class="btn primary">حفظ صفحات الصيدلي</button></div>
+        </div>
+      </form>
     </div>`;
 
   async function loadBackups() {
@@ -52,6 +66,14 @@ export default async function settings(root) {
       state.settings = await PUT('/api/settings', formData(e.target));
       toast('تم حفظ الإعدادات');
       document.querySelector('.brand b').textContent = state.settings.pharmacy_name;
+    });
+  });
+  $('#pf').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const hide = [...e.target.querySelectorAll('[name=page]')].filter((c) => !c.checked).map((c) => c.value);
+    busy(e.submitter, async () => {
+      state.settings = await PUT('/api/settings', { pharmacist_hidden_pages: hide });
+      toast('تم حفظ صفحات الصيدلي');
     });
   });
   $('#test-print').addEventListener('click', () =>

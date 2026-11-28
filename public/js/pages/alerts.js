@@ -1,5 +1,5 @@
 // Expiry and low-stock alerts.
-import { GET, html, $, num, expiryBadge, empty, downloadCsv, today, isAdmin } from '../core.js';
+import { GET, html, $, num, expiryBadge, empty, downloadCsv, today, isAdmin, stockText, packOf } from '../core.js';
 import { setHeader } from '../main.js';
 import { icon } from '../icons.js';
 
@@ -14,7 +14,7 @@ export default async function alerts(root) {
       ? rows.map((b) => html`<tr class="clickable" onclick="location.hash='#/medicines/${b.medicine_id}'">
           <td><b>${b.name}</b></td><td dir="ltr" style="text-align:right">${b.barcode || ''}</td>
           <td dir="ltr" style="text-align:right">${b.batch_no || '—'}</td><td>${expiryBadge(b.expiry_date)}</td>
-          ${showDays ? html`<td class="num">${b.days_left}</td>` : ''}<td class="num"><b>${num(b.quantity)}</b> ${b.unit || ''}</td></tr>`)
+          ${showDays ? html`<td class="num">${b.days_left}</td>` : ''}<td class="num"><b>${stockText(b.quantity, b)}</b> ${packOf(b) > 1 ? '' : b.unit || ''}</td></tr>`)
       : html`<tr><td colspan="6">${empty('لا يوجد')}</td></tr>`}</tbody></table></div>`;
 
   root.innerHTML = html`
@@ -36,7 +36,7 @@ export default async function alerts(root) {
           <tbody>${d.low_stock.length
             ? d.low_stock.map((m) => html`<tr class="clickable" onclick="location.hash='#/medicines/${m.id}'">
                 <td><b>${m.name}</b></td><td dir="ltr" style="text-align:right">${m.barcode || ''}</td>
-                <td class="num"><span class="badge ${m.stock <= 0 ? 'danger' : 'warn'}">${num(m.stock)}</span></td><td class="num">${m.min_stock}</td></tr>`)
+                <td class="num"><span class="badge ${m.stock <= 0 ? 'danger' : 'warn'}">${stockText(m.stock, m)}</span></td><td class="num">${stockText(m.min_stock, m)}</td></tr>`)
             : html`<tr><td colspan="4">${empty('لا يوجد')}</td></tr>`}</tbody></table></div>
       </div>
     </div>`;
