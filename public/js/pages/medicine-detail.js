@@ -1,7 +1,7 @@
 // One medicine: details, stock batches, adjustments, movement history.
 import {
   GET, POST, PUT, html, $, num, moneyH, modal, formData, busy, toast, confirmDialog, isAdmin,
-  expiryBadge, dateTime, today, empty, packOf, stockText, stripName, BOX,
+  expiryBadge, dateTime, today, empty, packOf, stockText, stripName, BOX, pricingLabel, markupOf,
 } from '../core.js';
 import { setHeader, refreshBadges } from '../main.js';
 import { openMedicineForm } from './medicines.js';
@@ -27,7 +27,8 @@ export default async function medicineDetail(root, [id]) {
         <div class="stat"><div class="stat-label">${n > 1 ? `سعر ال${BOX}` : 'سعر البيع'}</div><div class="stat-value">${moneyH(n > 1 ? m.pack_price : m.sell_price)}</div>
           ${n > 1 ? html`<div class="stat-sub">سعر ال${stripName(m)}: <b>${num(m.sell_price)}</b> — ${BOX} = ${n} ${stripName(m)}</div>` : ''}
           ${isAdmin() ? html`<div class="stat-sub">سعر الشراء${n > 1 ? ` لل${BOX}` : ''}: ${num(m.cost_price * n)}
-            <button class="btn sm" id="change-price" style="margin-inline-start:6px">تغيير السعر</button></div>` : ''}</div>
+            <button class="btn sm" id="change-price" style="margin-inline-start:6px">تغيير السعر</button></div>
+            <div class="stat-sub">التسعير: ${pricingLabel(m)}</div>` : ''}</div>
         <div class="stat"><div class="stat-label">المبيعات آخر 30 يوم</div><div class="stat-value">${qty(m.sold_last_30_days)}</div></div>
       </div>
       <div class="cards c3" style="grid-template-columns: 1fr 2fr">
@@ -73,7 +74,8 @@ export default async function medicineDetail(root, [id]) {
             : html`<tr><td colspan="5">${empty('لا توجد حركات (المبيعات تظهر في الفواتير)')}</td></tr>`}</tbody></table></div>
       </div>
       <div class="card" style="margin-top:16px">
-        <header><h3>سجل تغيير سعر البيع</h3></header>
+        <header><h3>سجل تغيير سعر البيع</h3>${isAdmin() && m.price_history[0]?.old_price > 0
+          ? html`<button class="btn sm" id="undo-price">${icon('undo', 16)} إرجاع السعر السابق</button>` : ''}</header>
         <div class="table-wrap"><table class="tbl">
           <thead><tr><th>التاريخ</th>${boxHistory ? html`<th class="num">سعر العلبة القديم</th><th class="num">سعر العلبة الجديد</th>` : ''}
             <th class="num">${boxHistory ? 'سعر الشريط القديم' : 'السعر القديم'}</th><th class="num">${boxHistory ? 'سعر الشريط الجديد' : 'السعر الجديد'}</th><th>المستخدم</th></tr></thead>
@@ -88,6 +90,16 @@ export default async function medicineDetail(root, [id]) {
       </div>`;
 
     $('#change-price')?.addEventListener('click', () => changePrice(m));
+    $('#undo-price')?.addEventListener('click', (e) => {
+      const p = m.price_history[0];
+      const was = p.old_pack_price != null ? `ال${BOX} ${num(p.old_pack_price)}، ال${stripName(m)} ${num(p.old_price)}` : num(p.old_price);
+      busy(e.currentTarget, async () => {
+        if (!(await confirmDialog(`إرجاع سعر "${m.name}" إلى ما كان عليه قبل آخر تغيير (${was})؟`, { okText: 'إرجاع' }))) return;
+        await POST(`/api/medicines/${m.id}/price/undo`);
+        toast('تم إرجاع السعر السابق');
+        render();
+      });
+    });
     $('#add-need').addEventListener('click', () => addNeed(m));
     $('#add-stock')?.addEventListener('click', () => addStock(m));
     $('#edit')?.addEventListener('click', () => openMedicineForm(m, render));
@@ -138,6 +150,10 @@ export default async function medicineDetail(root, [id]) {
     modal({
       title: `تغيير سعر بيع "${m.name}"`,
       body: html`<form id="price-form">
+        ${markupOf(m) != null && m.cost_price > 0
+          ? html`<div class="alert-box warn">هذا الصنف يُسعَّر تلقائياً (${pricingLabel(m)}). السعر الذي تكتبه هنا يبقى حتى يتغير سعر الشراء،
+              ثم يُحسب من جديد. لتثبيته اختر "سعر يدوي" من تعديل الدواء.</div>`
+          : ''}
         ${n > 1
           ? html`<p class="muted">الحالي: ال${BOX} <b>${num(m.pack_price)}</b>، ال${stripName(m)} <b>${num(m.sell_price)}</b> — شراء ال${BOX}: ${num(m.cost_price * n)}.
               السعر الجديد يُطبق فوراً على نقطة البيع لكل المستخدمين.</p>

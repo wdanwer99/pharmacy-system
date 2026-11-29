@@ -122,9 +122,12 @@ function register(router, { db }) {
   });
 
   // ---- Settings ----
-  router.get('/api/settings', 'user', () => {
+  // The profit percentage is for admins only: with a sale price it gives the purchase price away.
+  router.get('/api/settings', 'user', ({ user }) => {
     const rows = db.prepare('SELECT key, value FROM settings').all();
-    return Object.fromEntries(rows.map((r) => [r.key, r.value]));
+    const all = Object.fromEntries(rows.map((r) => [r.key, r.value]));
+    if (user.role !== 'admin') delete all.default_markup_percent;
+    return all;
   });
 
   router.put('/api/settings', 'admin', ({ body }) => {

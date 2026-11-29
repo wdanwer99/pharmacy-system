@@ -2,6 +2,7 @@
 import {
   GET, POST, PUT, html, $, num, moneyH, modal, formData, busy, toast, showError, debounce, qs, isAdmin,
   expiryBadge, empty, downloadCsv, readSpreadsheet, today, packOf, stockText, stripName, BOX, boxLabel,
+  markupPrice, defaultMarkup, priceMode,
 } from '../core.js';
 import { setHeader } from '../main.js';
 import { icon } from '../icons.js';
@@ -20,6 +21,8 @@ export async function openMedicineForm(med, onSaved) {
   // Stock, strip price, cost and minimum are stored per strip; the form shows cost and minimum per box.
   const n0 = packOf(m);
   const hasStock = (m.stock || 0) + (m.expired_stock || 0) > 0;
+  const mode0 = priceMode(m);
+  const def0 = defaultMarkup();
   modal({
     title: isNew ? 'إضافة دواء جديد' : `تعديل: ${m.name}`,
     wide: true,
@@ -46,7 +49,14 @@ export async function openMedicineForm(med, onSaved) {
           <label class="field"><span id="cost-label">سعر الشراء</span><input name="cost" type="text" inputmode="decimal" autocomplete="off" data-money min="0" value="${m.cost_price != null ? round2(m.cost_price * n0) : ''}"></label>
           <label class="field"><span id="min-label">الحد الأدنى للمخزون (للتنبيه)</span><input name="min_stock_in" type="number" min="0" step="any" value="${m.min_stock != null ? round2(m.min_stock / n0) : 5}"></label>
           <label class="check" style="align-self:end"><input type="checkbox" name="requires_prescription" ${m.requires_prescription ? 'checked' : ''}> يُصرف بوصفة طبية فقط</label>
+          <label class="field"><span>طريقة التسعير</span><select name="price_mode">
+            <option value="default" ${mode0 === 'default' ? 'selected' : ''}>${def0 == null ? 'النسبة العامة (غير محددة)' : `النسبة العامة (${num(def0)}%)`}</option>
+            <option value="custom" ${mode0 === 'custom' ? 'selected' : ''}>نسبة ربح خاصة بهذا الصنف</option>
+            <option value="manual" ${mode0 === 'manual' ? 'selected' : ''}>سعر يدوي</option></select></label>
+          <label class="field" id="pct-field"><span>نسبة الربح %</span>
+            <input name="markup_percent" type="number" min="0" max="1000" step="any" value="${m.markup_percent ?? ''}"></label>
         </div>
+        <small class="hint" id="auto-hint"></small>
         ${!isNew && n0 === 1 && hasStock
           ? html`<div class="alert-box hidden" id="convert-box" style="margin-top:10px">
               <p style="margin:0 0 6px">المخزون الحالي لهذا الصنف <b>${num((m.stock || 0) + (m.expired_stock || 0))}</b>. هل هذا العدد بالعلب أم بالشرائط؟</p>
@@ -84,9 +94,35 @@ export async function openMedicineForm(med, onSaved) {
       const converting = () => !!f.convert_stock && f.convert_stock.value === '1';
       // The strip price follows the box price until the admin types a strip price of their own.
       let stripTouched = n0 > 1 && m.sell_price !== round2(m.pack_price / n0);
+      // Priced by a percentage with a purchase price: the sale prices are calculated and cannot be typed.
+      let autoOn = false;
       const autoStrip = () => {
         const n = packN();
+        if (autoOn) return;
         if (n > 1 && !stripTouched && Number(f.pack_price.value) > 0) f.sell_price.value = round2(f.pack_price.value / n);
+      };
+      const applyAuto = () => {
+        const mode = f.price_mode.value;
+        f.markup_percent.disabled = mode !== 'custom';
+        $('#pct-field', r).classList.toggle('hidden', mode !== 'custom');
+        const typed = f.markup_percent.value.trim();
+        const pct = mode === 'manual' ? null : mode === 'custom' ? (typed === '' ? null : Number(typed)) : defaultMarkup();
+        const n = packN();
+        const cost = Number(f.cost.value) || 0; // per box when the medicine has boxes
+        autoOn = pct != null && pct >= 0 && cost > 0;
+        f.sell_price.readOnly = f.pack_price.readOnly = autoOn;
+        const hint = $('#auto-hint', r);
+        if (autoOn) {
+          if (n > 1) f.pack_price.value = markupPrice(cost, pct);
+          f.sell_price.value = markupPrice(cost / n, pct);
+          hint.textContent = `السعر يُحسب تلقائياً = سعر الشراء + ${num(pct)}% (مقرّب لأقرب 50)، ويتغير وحده كلما تغير سعر الشراء.`;
+        } else if (mode === 'default' && pct == null) {
+          hint.textContent = 'لا توجد نسبة ربح عامة (تُحدد من الإعدادات) — أدخل سعر البيع يدوياً.';
+        } else if (pct != null) {
+          hint.textContent = 'أدخل سعر الشراء ليُحسب سعر البيع تلقائياً، أو أدخل سعر البيع يدوياً.';
+        } else {
+          hint.textContent = mode === 'manual' ? 'السعر يدوي: لا يتغير عند تغير سعر الشراء.' : '';
+        }
       };
       // A medicine without boxes that gets them: start from its old prices, read as box or strip prices
       // depending on whether its stock was counted in boxes.
@@ -123,11 +159,18 @@ export async function openMedicineForm(med, onSaved) {
           if (pack) fromOld();
         }
         autoStrip();
+        applyAuto();
       };
       f.pack_size.addEventListener('input', paint);
       f.pack_price.addEventListener('input', autoStrip);
       f.sell_price.addEventListener('input', () => (stripTouched = true));
-      r.querySelectorAll('[name=convert_stock]').forEach((x) => x.addEventListener('change', fromOld));
+      r.querySelectorAll('[name=convert_stock]').forEach((x) => x.addEventListener('change', () => (fromOld(), applyAuto())));
+      f.price_mode.addEventListener('change', () => {
+        if (f.price_mode.value === 'custom' && !f.markup_percent.value) f.markup_percent.value = defaultMarkup() ?? '';
+        applyAuto();
+      });
+      f.markup_percent.addEventListener('input', applyAuto);
+      f.cost.addEventListener('input', applyAuto);
       paint();
 
       $('#mf', r).addEventListener('submit', (e) => {

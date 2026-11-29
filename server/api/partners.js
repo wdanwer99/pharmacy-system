@@ -428,6 +428,7 @@ function register(router, { db, inventory }) {
         });
         if (updateSellPrice && it.cost_price > 0) {
           db.prepare('UPDATE medicines SET cost_price = ? WHERE id = ?').run(it.cost_price / per, it.medicine_id);
+          inventory.reprice(it.medicine_id, user.id); // sale price = new purchase price + profit percentage
         }
       }
       db.prepare(

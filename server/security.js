@@ -38,6 +38,7 @@ function hideCosts(user, data) {
     if (row && typeof row === 'object') {
       delete row.cost_price;
       delete row.cost_total;
+      delete row.markup_percent; // with the sale price it would give the purchase price away
     }
   }
   return data;

@@ -242,6 +242,18 @@ CREATE TABLE IF NOT EXISTS price_changes (
 );
 CREATE INDEX IF NOT EXISTS idx_price_changes_medicine ON price_changes(medicine_id, id);
 
+-- One change of the default profit percentage that repriced many medicines at once; its price_changes rows
+-- carry its id (batch_id) so the whole change can be undone. undone_at is set once it has been undone.
+CREATE TABLE IF NOT EXISTS price_batches (
+  id INTEGER PRIMARY KEY,
+  old_percent REAL,
+  new_percent REAL,
+  user_id INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  undone_at TEXT,
+  undone_by INTEGER REFERENCES users(id)
+);
+
 -- Items to buy in the next supplier order. Either a medicine in the system or a new item typed by name.
 -- status: 'open' (still needed) -> 'ordered' (the admin ordered it).
 CREATE TABLE IF NOT EXISTS order_needs (
@@ -271,6 +283,8 @@ const DEFAULT_SETTINGS = {
   tax_number: '',
   // Sidebar pages the admin hides from pharmacists: comma-separated page keys (see PHARMACIST_PAGES in api/auth.js).
   pharmacist_hidden_pages: '',
+  // Profit percentage over the purchase price for medicines without their own (see pricing.js). Empty = off.
+  default_markup_percent: '',
 };
 
 function openDatabase(file) {
@@ -310,6 +324,10 @@ function openDatabase(file) {
   addColumn(db, 'purchase_order_items', 'pack_size', 'INTEGER NOT NULL DEFAULT 1');
   addColumn(db, 'price_changes', 'old_pack_price', 'REAL');
   addColumn(db, 'price_changes', 'new_pack_price', 'REAL');
+  // Profit percentage of one medicine (NULL = the default percentage); price_manual = 1: never priced automatically.
+  addColumn(db, 'medicines', 'markup_percent', 'REAL');
+  addColumn(db, 'medicines', 'price_manual', 'INTEGER NOT NULL DEFAULT 0');
+  addColumn(db, 'price_changes', 'batch_id', 'INTEGER REFERENCES price_batches(id)');
   if (db.prepare('PRAGMA user_version').get().user_version < 2) {
     db.exec(`
       BEGIN;

@@ -1,4 +1,4 @@
-import { GET, POST, PUT, html, $, busy, toast, formData, state, dateTime } from '../core.js';
+import { GET, POST, PUT, html, $, busy, toast, formData, state, dateTime, num, qs, confirmDialog } from '../core.js';
 import { setHeader, NAV, hiddenPages } from '../main.js';
 import { printReceipt } from '../receipt.js';
 import { icon } from '../icons.js';
@@ -38,6 +38,20 @@ export default async function settings(root) {
           <div class="table-wrap"><table class="tbl"><thead><tr><th>الملف</th><th>الحجم</th><th></th></tr></thead><tbody id="backups"></tbody></table></div>
         </div>
       </div>
+      <form class="card" id="mk">
+        <header><h3>نسبة الربح على الأدوية</h3></header>
+        <div class="card-pad">
+          <p class="muted" style="margin-top:0">سعر البيع = سعر الشراء + النسبة، مقرّباً لأقرب 50. يُعاد حساب السعر تلقائياً كلما تغير سعر الشراء
+            (استلام أمر شراء، إضافة مخزون، أو تعديل الدواء). يمكن إعطاء أي صنف نسبة خاصة به أو سعراً يدوياً من نموذج تعديل الدواء.</p>
+          <label class="field"><span>النسبة العامة لكل الأدوية %</span>
+            <input name="percent" type="number" min="0" max="1000" step="any" value="${s.default_markup_percent ?? ''}" placeholder="مثال: 25">
+            <small class="hint">اتركها فارغة لإيقاف التسعير التلقائي — تبقى الأسعار الحالية كما هي.</small></label>
+          <div class="btn-row"><button class="btn primary">حفظ النسبة وتحديث الأسعار</button></div>
+          <h4 style="margin:16px 0 6px">آخر التغييرات</h4>
+          <div class="table-wrap"><table class="tbl"><thead><tr><th>التاريخ</th><th>النسبة</th><th class="num">أسعار تغيرت</th><th>المستخدم</th><th></th></tr></thead>
+            <tbody id="mk-hist"></tbody></table></div>
+        </div>
+      </form>
       <form class="card" id="pf">
         <header><h3>صفحات الصيدلي في القائمة الجانبية</h3></header>
         <div class="card-pad">
@@ -68,6 +82,65 @@ export default async function settings(root) {
       document.querySelector('.brand b').textContent = state.settings.pharmacy_name;
     });
   });
+  $('#mk').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const percent = e.target.percent.value.trim();
+    busy(e.submitter, async () => {
+      let message;
+      if (percent === '') {
+        message = 'إيقاف التسعير التلقائي بالنسبة العامة؟\nتبقى الأسعار الحالية كما هي، والأصناف ذات النسبة الخاصة تبقى تُسعَّر بنسبتها.';
+      } else {
+        const p = await GET('/api/pricing/markup/preview' + qs({ percent }));
+        const price = (c) => (c.pack_size > 1 ? [c.old_pack_price, c.pack_price] : [c.old_sell_price, c.sell_price]);
+        const lines = p.changes.slice(0, 8).map((c) => `• ${c.name}: ${num(price(c)[0])} ← ${num(price(c)[1])}`);
+        message = [
+          `سيتغير سعر ${num(p.changed)} صنف (من ${num(p.following)} صنف يتبع النسبة العامة) إلى سعر الشراء + ${num(p.percent)}%.`,
+          ...lines,
+          p.changed > lines.length ? `... و${num(p.changed - lines.length)} صنف آخر` : '',
+          p.no_cost ? `${num(p.no_cost)} صنف بدون سعر شراء — يبقى سعره كما هو.` : '',
+          p.own_percent || p.manual ? `لا تتأثر: ${num(p.own_percent)} صنف بنسبة خاصة، ${num(p.manual)} صنف بسعر يدوي.` : '',
+          'تُؤخذ نسخة احتياطية قبل التغيير.',
+        ].filter(Boolean).join('\n');
+      }
+      if (!(await confirmDialog(message, { okText: 'حفظ' }))) return;
+      const r = await PUT('/api/pricing/markup', { percent });
+      state.settings.default_markup_percent = r.percent == null ? '' : String(r.percent);
+      toast(r.percent == null ? 'تم إيقاف التسعير التلقائي' : `تم حفظ النسبة ${num(r.percent)}% وتحديث سعر ${num(r.changed)} صنف`);
+      loadMarkupHistory();
+    });
+  });
+
+  const pctText = (p) => (p == null ? 'بدون' : `${num(p)}%`);
+  async function loadMarkupHistory() {
+    const rows = await GET('/api/pricing/batches');
+    $('#mk-hist').innerHTML = rows.length
+      ? rows.map((b) => html`<tr><td><small>${dateTime(b.created_at)}</small></td>
+          <td>${pctText(b.old_percent)} ← ${pctText(b.new_percent)}</td><td class="num">${num(b.changed)}</td><td>${b.user_name || ''}</td>
+          <td>${b.undone_at
+            ? html`<small class="muted">تم التراجع ${dateTime(b.undone_at)}${b.undone_by_name ? ` (${b.undone_by_name})` : ''}</small>`
+            : html`<button type="button" class="btn sm" data-undo="${b.id}">${icon('undo', 16)} تراجع</button>`}</td></tr>`).join('')
+      : html`<tr><td colspan="5" class="muted">لا توجد تغييرات بعد</td></tr>`;
+  }
+  $('#mk-hist').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-undo]');
+    if (!btn) return;
+    const b = { id: btn.dataset.undo };
+    busy(btn, async () => {
+      const ok = await confirmDialog(
+        'التراجع عن هذا التغيير؟\nترجع الأسعار التي غيّرها إلى ما كانت عليه، وترجع النسبة العامة السابقة.\n' +
+          'الأصناف التي تغير سعرها مرة أخرى بعده (يدوياً أو باستلام مشتريات) لا تتأثر.\nتُؤخذ نسخة احتياطية قبل التراجع.',
+        { okText: 'تراجع' }
+      );
+      if (!ok) return;
+      const r = await POST(`/api/pricing/batches/${b.id}/undo`);
+      if (r.percent_restored) {
+        state.settings.default_markup_percent = r.percent == null ? '' : String(r.percent);
+        $('#mk').percent.value = r.percent ?? '';
+      }
+      toast(`تم إرجاع سعر ${num(r.restored)} صنف` + (r.skipped ? ` — ${num(r.skipped)} صنف تغير سعره بعد ذلك فبقي كما هو` : ''));
+      loadMarkupHistory();
+    });
+  });
   $('#pf').addEventListener('submit', (e) => {
     e.preventDefault();
     const hide = [...e.target.querySelectorAll('[name=page]')].filter((c) => !c.checked).map((c) => c.value);
@@ -90,5 +163,5 @@ export default async function settings(root) {
       loadBackups();
     })
   );
-  await loadBackups();
+  await Promise.all([loadBackups(), loadMarkupHistory()]);
 }

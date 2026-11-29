@@ -113,6 +113,34 @@ export const isAdmin = () => state.user?.role === 'admin';
 /** May change the price of a line at the till: the admin, or a pharmacist the admin allowed (never below cost). */
 export const canEditSalePrice = () => isAdmin() || state.user?.can_edit_sale_price === 1;
 
+// ---------- Profit percentage (same rules as server/pricing.js) ----------
+/** cost + percent, rounded to the nearest 50; rounds up instead if rounding down would sell below cost. */
+export function markupPrice(cost, percent) {
+  const exact = cost * (1 + percent / 100);
+  const nearest = Math.round(exact / 50) * 50;
+  return nearest >= cost ? nearest : Math.ceil(cost / 50) * 50;
+}
+/** The default profit percentage, or null when it is off (admins only; pharmacists never receive it). */
+export function defaultMarkup() {
+  const v = state.settings.default_markup_percent;
+  return v == null || String(v).trim() === '' ? null : Number(v);
+}
+/** How a medicine is priced: 'default', 'custom' or 'manual'. */
+export const priceMode = (m) => (m?.price_manual ? 'manual' : m?.markup_percent != null ? 'custom' : 'default');
+/** The percentage that prices a medicine, or null when its price is typed by hand. */
+export function markupOf(m) {
+  const mode = priceMode(m);
+  return mode === 'manual' ? null : mode === 'custom' ? m.markup_percent : defaultMarkup();
+}
+/** Short description of how a medicine is priced, for the admin. */
+export function pricingLabel(m) {
+  const mode = priceMode(m);
+  if (mode === 'manual') return 'سعر يدوي';
+  if (mode === 'custom') return `نسبة ربح خاصة ${num(m.markup_percent)}%`;
+  const d = defaultMarkup();
+  return d == null ? 'سعر يدوي (لا توجد نسبة عامة)' : `النسبة العامة ${num(d)}%`;
+}
+
 // ---------- Boxes and strips ----------
 // A medicine with boxes (pack_size > 1) keeps its stock, strip price (sell_price) and cost per strip;
 // pack_price is the price of a whole box.
