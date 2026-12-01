@@ -14,6 +14,7 @@ let server, call;
 
 test.before(async () => {
   const db = openDatabase(':memory:');
+  db.prepare("UPDATE settings SET value = '' WHERE key = 'price_round_to'").run(); // these tests check exact prices; rounding has its own tests
   const backupDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pharm-needs-'));
   server = http.createServer(createApp({ db, config: { backupDir } }));
   await new Promise((r) => server.listen(0, '127.0.0.1', r));

@@ -1,5 +1,5 @@
 'use strict';
-// Profit percentage: sale price = purchase price + X%, rounded to the nearest 50, recalculated whenever the
+// Profit percentage: sale price = purchase price + X%, recalculated whenever the
 // purchase price changes. One default percentage for all medicines; a medicine can have its own or be priced by hand.
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -11,6 +11,7 @@ const v = require('../server/validate');
 
 async function startServer() {
   const db = openDatabase(':memory:');
+  db.prepare("UPDATE settings SET value = '' WHERE key = 'price_round_to'").run(); // these tests check exact prices; rounding has its own tests
   const server = http.createServer(createApp({ db, config: {} }));
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -38,12 +39,12 @@ async function startServer() {
   return { db, call, admin, close: () => server.close() };
 }
 
-test('markupPrice: cost + %, nearest 50, never below cost', () => {
-  assert.equal(markupPrice(1000, 25), 1250);
-  assert.equal(markupPrice(944, 25), 1200); // 1180 -> 1200
-  assert.equal(markupPrice(1000, 21), 1200); // 1210 -> 1200
-  assert.equal(markupPrice(1010, 1), 1050); // 1020 would round to 1000, below cost -> up to 1050
-  assert.equal(markupPrice(20, 0), 50);
+test('markupPrice: cost + %, rounded up to the step, never below cost', () => {
+  assert.equal(markupPrice(1000, 20), 2000); // 1200 -> 2000 (default step 1,000)
+  assert.equal(markupPrice(1000, 0), 1000); // already on the step
+  assert.equal(markupPrice(10, 0), 1000);
+  assert.equal(markupPrice(944, 25, 50), 1200); // 1180 -> 1200 with a step of 50
+  assert.equal(markupPrice(1000, 21, 0), 1210); // step 0 = no rounding
 });
 
 test('setting the default % reprices medicines that follow it, not custom, manual or without cost', async () => {
@@ -84,7 +85,7 @@ test('with a default %, a new medicine is priced from its cost and the price sen
     assert.equal(med.sell_price, 2600);
     // Box of 10: box price and strip price both come from the cost.
     const box = await s.admin('POST', '/api/medicines', { name: 'أموكسيل', pack_size: 10, pack_cost_price: 3000 });
-    assert.deepEqual([box.pack_price, box.sell_price, box.cost_price], [3900, 400, 300]); // strip 390 -> 400
+    assert.deepEqual([box.pack_price, box.sell_price, box.cost_price], [3900, 390, 300]); // rounding is off in this file: the exact 390
     // No cost yet: the sale price must be typed.
     assert.equal((await s.call('admin', 'POST', '/api/medicines', { name: 'كريم' })).status, 400);
     // Priced by hand: the typed price is kept.

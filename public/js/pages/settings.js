@@ -41,7 +41,12 @@ export default async function settings(root) {
       <form class="card" id="mk">
         <header><h3>نسبة الربح على الأدوية</h3></header>
         <div class="card-pad">
-          <p class="muted" style="margin-top:0">سعر البيع = سعر الشراء + النسبة، مقرّباً لأقرب 50. يُعاد حساب السعر تلقائياً كلما تغير سعر الشراء
+          <label class="field"><span>تقريب كل أسعار البيع لأعلى إلى أقرب</span>
+            <div class="btn-row"><input name="price_round_to" type="number" min="0" step="1" value="${s.price_round_to ?? ''}" placeholder="بدون تقريب" style="flex:1">
+              <button type="button" class="btn" id="round-save">حفظ التقريب</button></div>
+            <small class="hint">مثال: 1000 تجعل 1,200 ← 2,000. يشمل الأسعار المحسوبة بالنسبة والمكتوبة يدوياً والمستوردة، للعلبة والشريط.
+              فارغ = بدون تقريب. تغييره لا يعدّل الأسعار المحفوظة؛ يُطبَّق على كل سعر يُحفظ أو يُحسب بعده.</small></label>
+          <p class="muted" style="margin-top:0">سعر البيع = سعر الشراء + النسبة، مقرّباً لأعلى حسب التقريب أعلاه. يُعاد حساب السعر تلقائياً كلما تغير سعر الشراء
             (استلام أمر شراء، إضافة مخزون، أو تعديل الدواء). يمكن إعطاء أي صنف نسبة خاصة به أو سعراً يدوياً من نموذج تعديل الدواء.</p>
           <label class="field"><span>النسبة العامة لكل الأدوية %</span>
             <input name="percent" type="number" min="0" max="1000" step="any" value="${s.default_markup_percent ?? ''}" placeholder="مثال: 25">
@@ -82,6 +87,18 @@ export default async function settings(root) {
       document.querySelector('.brand b').textContent = state.settings.pharmacy_name;
     });
   });
+  $('#round-save').addEventListener('click', (e) =>
+    busy(e.currentTarget, async () => {
+      state.settings = await PUT('/api/settings', { price_round_to: $('#mk').price_round_to.value });
+      $('#mk').price_round_to.value = state.settings.price_round_to;
+      toast(state.settings.price_round_to ? `تُقرَّب الأسعار لأعلى إلى أقرب ${num(state.settings.price_round_to)}` : 'تم إيقاف تقريب الأسعار');
+    })
+  );
+  $('#mk').price_round_to.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault(); // Enter here saves the rounding, not the percentage form around it
+    $('#round-save').click();
+  });
   $('#mk').addEventListener('submit', (e) => {
     e.preventDefault();
     const percent = e.target.percent.value.trim();
@@ -115,7 +132,7 @@ export default async function settings(root) {
     const rows = await GET('/api/pricing/batches');
     $('#mk-hist').innerHTML = rows.length
       ? rows.map((b) => html`<tr><td><small>${dateTime(b.created_at)}</small></td>
-          <td>${pctText(b.old_percent)} ← ${pctText(b.new_percent)}</td><td class="num">${num(b.changed)}</td><td>${b.user_name || ''}</td>
+          <td>${b.note || `${pctText(b.old_percent)} ← ${pctText(b.new_percent)}`}</td><td class="num">${num(b.changed)}</td><td>${b.user_name || ''}</td>
           <td>${b.undone_at
             ? html`<small class="muted">تم التراجع ${dateTime(b.undone_at)}${b.undone_by_name ? ` (${b.undone_by_name})` : ''}</small>`
             : html`<button type="button" class="btn sm" data-undo="${b.id}">${icon('undo', 16)} تراجع</button>`}</td></tr>`).join('')

@@ -1,7 +1,7 @@
 // One medicine: details, stock batches, adjustments, movement history.
 import {
   GET, POST, PUT, html, $, num, moneyH, modal, formData, busy, toast, confirmDialog, isAdmin,
-  expiryBadge, dateTime, today, empty, packOf, stockText, stripName, BOX, pricingLabel, markupOf,
+  expiryBadge, dateTime, today, empty, packOf, stockText, stripName, BOX, pricingLabel, markupOf, roundPrice, roundPriceInputs, priceRoundHint,
 } from '../core.js';
 import { setHeader, refreshBadges } from '../main.js';
 import { openMedicineForm } from './medicines.js';
@@ -146,7 +146,6 @@ export default async function medicineDetail(root, [id]) {
 
   function changePrice(m) {
     const n = packOf(m);
-    const round2 = (x) => Math.round((x + Number.EPSILON) * 100) / 100;
     modal({
       title: `تغيير سعر بيع "${m.name}"`,
       body: html`<form id="price-form">
@@ -166,14 +165,16 @@ export default async function medicineDetail(root, [id]) {
               السعر الجديد يُطبق فوراً على نقطة البيع لكل المستخدمين.</p>
             <label class="field"><span>سعر البيع الجديد *</span>
               <input name="sell_price" type="text" inputmode="decimal" autocomplete="off" data-money min="0" required autofocus value="${m.sell_price || ''}" style="font-size:1.2rem"></label>`}
+        <p class="hint"><small>${priceRoundHint()}</small></p>
         <button class="btn primary">حفظ السعر</button></form>`,
       onMount(r, close) {
+        roundPriceInputs(r);
         const f = $('#price-form', r).elements;
         if (n > 1) {
-          let touched = m.sell_price !== round2(m.pack_price / n);
+          let touched = m.sell_price !== roundPrice(m.pack_price / n);
           f.sell_price.addEventListener('input', () => (touched = true));
           f.pack_price.addEventListener('input', () => {
-            if (!touched && Number(f.pack_price.value) > 0) f.sell_price.value = round2(f.pack_price.value / n);
+            if (!touched && Number(f.pack_price.value) > 0) f.sell_price.value = roundPrice(f.pack_price.value / n);
           });
         }
         $('#price-form', r).addEventListener('submit', (e) => {

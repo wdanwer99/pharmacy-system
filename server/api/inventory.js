@@ -26,17 +26,18 @@ const packSize = (m) => (m && m.pack_size > 1 ? m.pack_size : 1);
  * unit sold). A medicine with boxes (pack_size > 1) also has pack_price, the price of a whole box; its strip
  * price defaults to box price ÷ strips. pack_cost_price, when given, is the purchase price of a whole box.
  */
-function readMedicine(body, existing = {}, { priceRequired = true } = {}) {
+function readMedicine(body, existing = {}, { priceRequired = true, step = pricing.ROUND_TO } = {}) {
   const pack_size = blank(body.pack_size)
     ? packSize(existing)
     : v.int(body.pack_size, 'عدد الشرائط في العلبة', { required: true, min: 1 });
   if (pack_size > MAX_PACK_SIZE) throw bad(`عدد الشرائط في العلبة يجب ألا يزيد عن ${MAX_PACK_SIZE}`);
   const isPack = pack_size > 1;
-  const pack_price = isPack ? v.money(body.pack_price, 'سعر العلبة', { required: priceRequired }) : 0;
-  const sell_price =
-    isPack && blank(body.sell_price)
-      ? v.round2(pack_price / pack_size)
-      : v.money(body.sell_price, isPack ? 'سعر الشريط' : 'سعر البيع', { required: priceRequired });
+  // Sale prices, typed or calculated, are rounded up to the admin's step (pricing.roundPrice).
+  const pack_price = isPack ? pricing.roundPrice(v.money(body.pack_price, 'سعر العلبة', { required: priceRequired }), step) : 0;
+  const typed = isPack && blank(body.sell_price)
+    ? pack_price / pack_size
+    : v.money(body.sell_price, isPack ? 'سعر الشريط' : 'سعر البيع', { required: priceRequired });
+  const sell_price = pricing.roundPrice(typed, step);
   let cost_price = v.money(body.cost_price ?? existing.cost_price, 'سعر الشراء');
   if (isPack && !blank(body.pack_cost_price)) cost_price = v.money(body.pack_cost_price, 'سعر شراء العلبة') / pack_size;
   return {
@@ -88,6 +89,9 @@ function readPricing(body, existing = {}) {
 }
 
 function register(router, { db, config = {} }) {
+  // Sale prices are rounded up to the step set by the admin (setting price_round_to, see pricing.js).
+  const step = () => pricing.priceStep(db);
+  const roundPrice = (price) => pricing.roundPrice(price, step());
   const getMedicine = (id) =>
     db.prepare(`SELECT ${STOCK_SELECT} FROM medicines m WHERE m.id = :id`).get({ id, today: v.today() });
 
@@ -97,8 +101,8 @@ function register(router, { db, config = {} }) {
    */
   function readPricedMedicine(body, existing = {}) {
     const mode = readPricing(body, existing);
-    const m = readMedicine(body, existing, { priceRequired: false });
-    const auto = pricing.autoPrices(m, pricing.effectiveMarkup(mode, pricing.defaultMarkup(db)));
+    const m = readMedicine(body, existing, { priceRequired: false, step: step() });
+    const auto = pricing.autoPrices(m, pricing.effectiveMarkup(mode, pricing.defaultMarkup(db)), step());
     if (auto) Object.assign(m, auto);
     else readMedicine(body, existing); // throws if a required price is missing
     return { m, mode };
@@ -110,7 +114,7 @@ function register(router, { db, config = {} }) {
    */
   function reprice(medicineId, userId, fallback = pricing.defaultMarkup(db), batchId = null) {
     const med = db.prepare('SELECT * FROM medicines WHERE id = ?').get(medicineId);
-    const auto = med && pricing.autoPrices(med, pricing.effectiveMarkup(med, fallback));
+    const auto = med && pricing.autoPrices(med, pricing.effectiveMarkup(med, fallback), step());
     if (!auto) return false;
     if (auto.sell_price === med.sell_price && (packSize(med) === 1 || auto.pack_price === med.pack_price)) return false;
     db.prepare('UPDATE medicines SET sell_price = ?, pack_price = ? WHERE id = ?').run(auto.sell_price, auto.pack_price, med.id);
@@ -365,13 +369,13 @@ function register(router, { db, config = {} }) {
         const n = v.int(item.pack_size, 'عدد الشرائط في العلبة', { required: true, min: 2 });
         if (n > MAX_PACK_SIZE) throw bad(`عدد الشرائط في العلبة يجب ألا يزيد عن ${MAX_PACK_SIZE}`);
         const unit = v.text(item.unit, 'اسم الوحدة الصغيرة', { max: 50 }) || 'شريط';
-        let sell_price = v.round2(existing.sell_price / n);
+        let sell_price = roundPrice(existing.sell_price / n);
         if (!blank(item.sell_price)) {
-          sell_price = v.money(item.sell_price, 'سعر الشريط');
+          sell_price = roundPrice(v.money(item.sell_price, 'سعر الشريط'));
           if (!(sell_price > 0)) throw bad('سعر الشريط يجب أن يكون أكبر من صفر');
         }
         plan.push({ existing, n, after: {
-          id: existing.id, unit, pack_size: n, pack_price: existing.sell_price, sell_price,
+          id: existing.id, unit, pack_size: n, pack_price: roundPrice(existing.sell_price), sell_price,
           cost_price: existing.cost_price / n, min_stock: existing.min_stock * n,
         } });
       } catch (err) {
@@ -405,7 +409,7 @@ function register(router, { db, config = {} }) {
     const changes = [];
     let no_cost = 0;
     for (const med of rows) {
-      const auto = pricing.autoPrices(med, percent);
+      const auto = pricing.autoPrices(med, percent, step());
       if (!auto) {
         no_cost++;
         continue;
@@ -509,14 +513,14 @@ function register(router, { db, config = {} }) {
     const n = packSize(existing);
     const newPack = n > 1 && !blank(body.pack_price);
     if (blank(body.sell_price) && !newPack) throw bad('أدخل سعر البيع الجديد');
-    const pack_price = newPack ? v.money(body.pack_price, 'سعر العلبة') : existing.pack_price;
+    const pack_price = newPack ? roundPrice(v.money(body.pack_price, 'سعر العلبة')) : existing.pack_price;
     if (newPack && !(pack_price > 0)) throw bad('سعر العلبة يجب أن يكون أكبر من صفر');
     let sell_price = existing.sell_price;
     if (!blank(body.sell_price)) {
-      sell_price = v.money(body.sell_price, n > 1 ? 'سعر الشريط' : 'سعر البيع');
+      sell_price = roundPrice(v.money(body.sell_price, n > 1 ? 'سعر الشريط' : 'سعر البيع'));
       if (!(sell_price > 0)) throw bad(`${n > 1 ? 'سعر الشريط' : 'سعر البيع'} يجب أن يكون أكبر من صفر`);
-    } else if (!(existing.sell_price > 0) || existing.sell_price === v.round2(existing.pack_price / n)) {
-      sell_price = v.round2(pack_price / n);
+    } else if (!(existing.sell_price > 0) || existing.sell_price === roundPrice(existing.pack_price / n)) {
+      sell_price = roundPrice(pack_price / n);
     }
     const after = { sell_price, pack_price, pack_size: n };
     transaction(db, () => {
@@ -682,7 +686,7 @@ function register(router, { db, config = {} }) {
           const input = n > 1
             ? { ...row, pack_size: n, pack_price: row.sell_price, sell_price: row.unit_price, pack_cost_price: row.cost_price, cost_price: '' }
             : { ...row, pack_size: n };
-          const m = readMedicine(input, {}, { priceRequired: false });
+          const m = readMedicine(input, {}, { priceRequired: false, step: step() });
           m.min_stock *= n;
           const convert = existing && packSize(existing) === 1 && n > 1;
           const before = convert ? asBoxPrices(existing, n) : existing;
@@ -693,7 +697,7 @@ function register(router, { db, config = {} }) {
           if (existing && blank(row.cost_price)) m.cost_price = convert ? existing.cost_price / n : existing.cost_price;
           // No sale price in the file: a medicine priced by a percentage gets it from the purchase price.
           if (blank(row.sell_price) && blank(row.unit_price)) {
-            const auto = pricing.autoPrices(m, pricing.effectiveMarkup(existing || {}, defaultPercent));
+            const auto = pricing.autoPrices(m, pricing.effectiveMarkup(existing || {}, defaultPercent), step());
             if (auto) Object.assign(m, auto);
           }
           if (m.sell_price <= 0) no_price++;

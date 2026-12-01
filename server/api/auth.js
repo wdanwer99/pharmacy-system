@@ -132,7 +132,7 @@ function register(router, { db }) {
 
   router.put('/api/settings', 'admin', ({ body }) => {
     const allowed = ['pharmacy_name', 'pharmacy_address', 'pharmacy_phone', 'currency', 'receipt_footer',
-      'expiry_alert_days', 'critical_expiry_days', 'receipt_width_mm', 'tax_number', 'pharmacist_hidden_pages'];
+      'expiry_alert_days', 'critical_expiry_days', 'receipt_width_mm', 'tax_number', 'pharmacist_hidden_pages', 'price_round_to'];
     const up = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
     for (const k of allowed) {
       if (body[k] === undefined) continue;
@@ -148,6 +148,8 @@ function register(router, { db }) {
       if (k === 'expiry_alert_days') val = String(v.int(val || 90, 'أيام تنبيه الصلاحية', { min: 1 }));
       if (k === 'critical_expiry_days') val = String(v.int(val || 7, 'أيام التنبيه العاجل للصلاحية', { min: 1 }));
       if (k === 'receipt_width_mm') val = ['58', '80'].includes(val) ? val : '80';
+      // Empty or 0 = sale prices are not rounded.
+      if (k === 'price_round_to') val = String(v.int(val.replace(/,/g, '') || 0, 'تقريب أسعار البيع') || '');
       up.run(k, val);
     }
     const rows = db.prepare('SELECT key, value FROM settings').all();

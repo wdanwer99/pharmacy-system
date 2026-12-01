@@ -114,11 +114,35 @@ export const isAdmin = () => state.user?.role === 'admin';
 export const canEditSalePrice = () => isAdmin() || state.user?.can_edit_sale_price === 1;
 
 // ---------- Profit percentage (same rules as server/pricing.js) ----------
-/** cost + percent, rounded to the nearest 50; rounds up instead if rounding down would sell below cost. */
-export function markupPrice(cost, percent) {
-  const exact = cost * (1 + percent / 100);
-  const nearest = Math.round(exact / 50) * 50;
-  return nearest >= cost ? nearest : Math.ceil(cost / 50) * 50;
+/** The step every sale price is rounded up to (setting price_round_to, e.g. 1,000: 1,200 -> 2,000); 0 = off. */
+export const priceStep = () => {
+  const n = Number(state.settings.price_round_to);
+  return n > 0 ? n : 0;
+};
+export function roundPrice(price) {
+  const p = Math.round((Number(price) + Number.EPSILON) * 100) / 100;
+  const step = priceStep();
+  return p > 0 && step > 0 ? Math.ceil(p / step) * step : p;
+}
+/** cost + percent, rounded up to the next step (so never below cost). */
+export const markupPrice = (cost, percent) => roundPrice(cost * (1 + percent / 100));
+/** Show a typed sale price as it will be saved (rounded up) once the admin leaves the box. */
+export function roundPriceInputs(root) {
+  root.addEventListener('change', (e) => {
+    const el = e.target;
+    if (!['sell_price', 'pack_price'].includes(el.name) || el.readOnly || el.value === '') return;
+    const n = Number(el.value);
+    if (!Number.isFinite(n) || roundPrice(n) === n) return;
+    el.value = roundPrice(n);
+    el.dispatchEvent(new Event('input', { bubbles: true })); // a strip price that follows the box price updates too
+  });
+}
+/** One line telling the admin how a typed price will be rounded ('' when rounding is off). */
+export function priceRoundHint() {
+  const step = priceStep();
+  if (!step) return '';
+  const example = step * 1.2;
+  return `تُقرَّب أسعار البيع لأعلى إلى أقرب ${num(step)} (مثال: ${num(example)} ← ${num(roundPrice(example))}).`;
 }
 /** The default profit percentage, or null when it is off (admins only; pharmacists never receive it). */
 export function defaultMarkup() {

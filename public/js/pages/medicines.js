@@ -2,7 +2,7 @@
 import {
   GET, POST, PUT, html, $, num, moneyH, modal, formData, busy, toast, showError, debounce, qs, isAdmin,
   expiryBadge, empty, downloadCsv, readSpreadsheet, today, packOf, stockText, stripName, BOX, boxLabel,
-  markupPrice, defaultMarkup, priceMode,
+  markupPrice, defaultMarkup, priceMode, roundPrice, roundPriceInputs, priceRoundHint, priceStep,
 } from '../core.js';
 import { setHeader } from '../main.js';
 import { icon } from '../icons.js';
@@ -56,7 +56,7 @@ export async function openMedicineForm(med, onSaved) {
           <label class="field" id="pct-field"><span>نسبة الربح %</span>
             <input name="markup_percent" type="number" min="0" max="1000" step="any" value="${m.markup_percent ?? ''}"></label>
         </div>
-        <small class="hint" id="auto-hint"></small>
+        <small class="hint" id="auto-hint"></small> <small class="hint">${priceRoundHint()}</small>
         ${!isNew && n0 === 1 && hasStock
           ? html`<div class="alert-box hidden" id="convert-box" style="margin-top:10px">
               <p style="margin:0 0 6px">المخزون الحالي لهذا الصنف <b>${num((m.stock || 0) + (m.expired_stock || 0))}</b>. هل هذا العدد بالعلب أم بالشرائط؟</p>
@@ -82,6 +82,7 @@ export async function openMedicineForm(med, onSaved) {
       <div class="btn-row"><button class="btn primary">حفظ</button><button type="button" class="btn" data-close>إلغاء</button></div>
     </form>`,
     onMount(r, close) {
+      roundPriceInputs(r);
       // Scanner presses Enter after the code; don't submit the form from the barcode field.
       $('[name=barcode]', r).addEventListener('keydown', (e) => {
         if (e.key === 'Enter') {
@@ -93,13 +94,13 @@ export async function openMedicineForm(med, onSaved) {
       const packN = () => Math.max(1, Math.floor(Number(f.pack_size.value)) || 1);
       const converting = () => !!f.convert_stock && f.convert_stock.value === '1';
       // The strip price follows the box price until the admin types a strip price of their own.
-      let stripTouched = n0 > 1 && m.sell_price !== round2(m.pack_price / n0);
+      let stripTouched = n0 > 1 && m.sell_price !== roundPrice(m.pack_price / n0);
       // Priced by a percentage with a purchase price: the sale prices are calculated and cannot be typed.
       let autoOn = false;
       const autoStrip = () => {
         const n = packN();
         if (autoOn) return;
-        if (n > 1 && !stripTouched && Number(f.pack_price.value) > 0) f.sell_price.value = round2(f.pack_price.value / n);
+        if (n > 1 && !stripTouched && Number(f.pack_price.value) > 0) f.sell_price.value = roundPrice(f.pack_price.value / n);
       };
       const applyAuto = () => {
         const mode = f.price_mode.value;
@@ -115,7 +116,7 @@ export async function openMedicineForm(med, onSaved) {
         if (autoOn) {
           if (n > 1) f.pack_price.value = markupPrice(cost, pct);
           f.sell_price.value = markupPrice(cost / n, pct);
-          hint.textContent = `السعر يُحسب تلقائياً = سعر الشراء + ${num(pct)}% (مقرّب لأقرب 50)، ويتغير وحده كلما تغير سعر الشراء.`;
+          hint.textContent = `السعر يُحسب تلقائياً = سعر الشراء + ${num(pct)}% ${priceStep() ? `(مقرّب لأعلى إلى أقرب ${num(priceStep())})` : ""}، ويتغير وحده كلما تغير سعر الشراء.`;
         } else if (mode === 'default' && pct == null) {
           hint.textContent = 'لا توجد نسبة ربح عامة (تُحدد من الإعدادات) — أدخل سعر البيع يدوياً.';
         } else if (pct != null) {
@@ -131,8 +132,8 @@ export async function openMedicineForm(med, onSaved) {
         const n = packN();
         const asBoxes = !f.convert_stock || converting();
         stripTouched = !asBoxes;
-        f.pack_price.value = asBoxes ? m.sell_price || '' : round2(m.sell_price * n) || '';
-        f.sell_price.value = asBoxes ? round2(m.sell_price / n) || '' : m.sell_price || '';
+        f.pack_price.value = asBoxes ? m.sell_price || '' : roundPrice(m.sell_price * n) || '';
+        f.sell_price.value = asBoxes ? roundPrice(m.sell_price / n) || '' : m.sell_price || '';
         f.cost.value = asBoxes ? m.cost_price ?? '' : round2((m.cost_price || 0) * n);
         f.min_stock_in.value = asBoxes ? m.min_stock ?? 0 : round2((m.min_stock || 0) / n);
       };

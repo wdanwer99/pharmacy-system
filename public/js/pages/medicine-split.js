@@ -1,7 +1,7 @@
 // Selling by the strip: split medicines counted in boxes or cartons into strips, many at once.
 // The admin types how many strips each box holds; stock so far (in boxes) becomes strips, the old price
 // becomes the box price, and the strip price is box ÷ strips unless typed. Empty rows are left as they are.
-import { GET, POST, html, $, num, money, busy, toast, showError, confirmDialog, empty, debounce } from '../core.js';
+import { GET, POST, html, $, num, money, busy, toast, showError, confirmDialog, empty, debounce, roundPrice } from '../core.js';
 import { setHeader } from '../main.js';
 
 const SPLIT_UNITS = ['علبة', 'كرتونة'];
@@ -65,7 +65,7 @@ export default async function medicineSplit(root) {
     const e = entryOf(m);
     if (!e) return '';
     const unit = e.unit?.trim() || defaultUnit(m);
-    const strip = e.sell_price !== '' && e.sell_price != null ? Number(e.sell_price) : m.sell_price / e.n;
+    const strip = e.sell_price !== '' && e.sell_price != null ? roundPrice(Number(e.sell_price)) : roundPrice(m.sell_price / e.n);
     return html`<small><b>${num(m.stock * e.n)} ${unit}</b> — العلبة ${money(m.sell_price)}، ${unit} ${money(strip)}</small>`;
   }
 

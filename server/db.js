@@ -336,9 +336,11 @@ const DEFAULT_SETTINGS = {
   pharmacist_hidden_pages: '',
   // Profit percentage over the purchase price for medicines without their own (see pricing.js). Empty = off.
   default_markup_percent: '',
+  // Sale prices are rounded up to the next multiple of this (see pricing.js). Empty = no rounding.
+  price_round_to: '1000',
 };
 
-function openDatabase(file) {
+function openDatabase(file, { backupDir = null } = {}) {
   if (file !== ':memory:') fs.mkdirSync(path.dirname(file), { recursive: true });
   const db = new DatabaseSync(file);
   db.exec('PRAGMA foreign_keys = ON;');
@@ -379,6 +381,8 @@ function openDatabase(file) {
   addColumn(db, 'medicines', 'markup_percent', 'REAL');
   addColumn(db, 'medicines', 'price_manual', 'INTEGER NOT NULL DEFAULT 0');
   addColumn(db, 'price_changes', 'batch_id', 'INTEGER REFERENCES price_batches(id)');
+  // A price batch that is not a change of the default percentage (e.g. the one-time rounding below) says what it was.
+  addColumn(db, 'price_batches', 'note', 'TEXT');
   if (db.prepare('PRAGMA user_version').get().user_version < 2) {
     db.exec(`
       BEGIN;
@@ -398,6 +402,10 @@ function openDatabase(file) {
   const insertSetting = db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');
   for (const [k, v] of Object.entries(DEFAULT_SETTINGS)) insertSetting.run(k, v);
 
+  // v3: sale prices are rounded up to the next 1,000. Prices saved before are rounded once, as one price
+  // batch, so the admin can undo it from the settings page like a percentage change.
+  if (db.prepare('PRAGMA user_version').get().user_version < 3) roundSavedPrices(db, backupDir);
+
   const { n } = db.prepare('SELECT COUNT(*) AS n FROM users').get();
   if (n === 0) {
     db.prepare(
@@ -406,6 +414,47 @@ function openDatabase(file) {
     ).run(hashPassword('admin123'));
   }
   return db;
+}
+
+/**
+ * Round every saved sale price up to the step (see pricing.roundPrice), logged as one undoable price batch.
+ * A backup is taken first when any price changes (if a backup folder is given).
+ */
+function roundSavedPrices(db, backupDir) {
+  const { roundPrice, priceStep } = require('./pricing');
+  const step = priceStep(db);
+  if (!step) return db.exec('PRAGMA user_version = 3');
+  const changes = db
+    .prepare('SELECT id, sell_price, pack_size, pack_price FROM medicines')
+    .all()
+    .map((m) => ({ m, sell: roundPrice(m.sell_price, step), pack: m.pack_size > 1 ? roundPrice(m.pack_price, step) : m.pack_price }))
+    .filter(({ m, sell, pack }) => sell !== m.sell_price || pack !== m.pack_price);
+  if (changes.length && backupDir) {
+    const name = require('./backup').createBackup(db, backupDir, 'rounding');
+    console.log(`[rounding] backup before rounding ${changes.length} prices up to ${step}: ${name}`);
+  }
+  transaction(db, () => {
+    if (changes.length) {
+      const percent = db.prepare("SELECT value FROM settings WHERE key = 'default_markup_percent'").get()?.value;
+      const pct = percent == null || String(percent).trim() === '' ? null : Number(percent);
+      // Same percentage before and after: undoing this batch puts the prices back and leaves the percentage alone.
+      const batchId = Number(
+        db.prepare('INSERT INTO price_batches (old_percent, new_percent, note) VALUES (?,?,?)')
+          .run(pct, pct, `تقريب الأسعار لأعلى إلى أقرب ${step}`).lastInsertRowid
+      );
+      const update = db.prepare('UPDATE medicines SET sell_price = ?, pack_price = ? WHERE id = ?');
+      const log = db.prepare(
+        `INSERT INTO price_changes (medicine_id, old_price, new_price, old_pack_price, new_pack_price, batch_id)
+         VALUES (?,?,?,?,?,?)`
+      );
+      for (const { m, sell, pack } of changes) {
+        update.run(sell, pack, m.id);
+        const boxes = m.pack_size > 1;
+        log.run(m.id, m.sell_price, sell, boxes ? m.pack_price : null, boxes ? pack : null, batchId);
+      }
+    }
+    db.exec('PRAGMA user_version = 3');
+  });
 }
 
 /** Add a column to an existing table if it is not there yet (new installs and upgrades take the same path). */

@@ -36,7 +36,7 @@ const HOSTS = process.env.HOST
 const DB_FILE = process.env.DB_FILE || path.join(ROOT, 'data', 'pharmacy.db');
 const BACKUP_DIR = process.env.BACKUP_DIR || path.join(ROOT, 'backups');
 
-const db = openDatabase(DB_FILE);
+const db = openDatabase(DB_FILE, { backupDir: BACKUP_DIR });
 const handler = createApp({ db, config: { backupDir: BACKUP_DIR } });
 
 function autoBackup() {
