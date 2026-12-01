@@ -5,6 +5,7 @@ const v = require('../validate');
 const { hideCosts } = require('../security');
 const { createBackup } = require('../backup');
 const pricing = require('../pricing');
+const { buildPriceCatalog } = require('../price-catalog');
 
 // Stock columns: sellable stock excludes expired batches.
 const STOCK_SELECT = `
@@ -243,6 +244,13 @@ function register(router, { db, config = {} }) {
       )
       .all(p);
   });
+
+  // Offline price list (one HTML file) for the pharmacist to search on a phone when the PC is unavailable.
+  router.get('/api/medicines/price-catalog', 'admin', () => ({
+    __attachment: buildPriceCatalog(db).html,
+    name: `price-catalog-${v.today()}.html`,
+    type: 'text/html; charset=utf-8',
+  }));
 
   router.get('/api/medicines/barcode/:code', 'user', ({ params, user }) => {
     const row = db

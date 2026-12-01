@@ -510,6 +510,8 @@ export default async function medicines(root) {
       <button class="btn" id="assign-barcodes" title="امسح باركود الأدوية واحداً تلو الآخر">${icon('barcode')} ربط الباركود</button>
       <a class="btn" href="#/medicines/split" title="تقسيم العلب والكراتين إلى شرائط لبيعها بالشريط">البيع بالشريط</a>` : ''}
     <button class="btn" id="export">${icon('download')} تصدير</button>
+    ${isAdmin() ? html`<button class="btn" id="price-catalog"
+      title="ملف واحد يفتح على الجوال بدون إنترنت وبدون الكمبيوتر للبحث عن سعر أي دواء">${icon('download')} قائمة الأسعار للجوال</button>` : ''}
     ${isAdmin() ? html`<button class="btn danger-outline" id="reset">${icon('trash')} حذف المخزون</button>` : ''}`);
 
   const params = new URLSearchParams(location.hash.split('?')[1] || '');
@@ -720,6 +722,27 @@ export default async function medicines(root) {
   $('#import')?.addEventListener('click', () => importDialog(reload));
   $('#assign-barcodes')?.addEventListener('click', () => barcodeDialog(load));
   $('#reset')?.addEventListener('click', () => resetDialog(reload));
+  // Fetched rather than a plain download link, so a failure shows its reason instead of a silent "Failed" download.
+  $('#price-catalog')?.addEventListener('click', (e) =>
+    busy(e.currentTarget, async () => {
+      const res = await fetch('/api/medicines/price-catalog', { credentials: 'same-origin' });
+      if (!res.ok || !(res.headers.get('content-type') || '').includes('text/html')) {
+        const data = await res.json().catch(() => null);
+        throw new Error(res.ok || res.status === 404 || res.status === 400
+          ? 'الخادم لا يعرف قائمة الأسعار بعد — أغلق نافذة النظام وشغّله من جديد ثم حاول مرة أخرى.'
+          : data?.error || `تعذر تنزيل قائمة الأسعار (${res.status})`);
+      }
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(await res.blob());
+      a.download = `قائمة-الأسعار-${today()}.html`;
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      toast('تم تنزيل قائمة الأسعار — أرسل الملف إلى الجوال وافتحه بالمتصفح');
+    })
+  );
+
   // Export every medicine matching the current search/filter, not just the page on screen.
   $('#export').addEventListener('click', (e) =>
     busy(e.currentTarget, async () => {

@@ -82,6 +82,18 @@ function createApp({ db, config }) {
         fs.createReadStream(result.__download).pipe(res);
         return;
       }
+      // A file built in memory: { __attachment: text, name, type }.
+      if (result && typeof result.__attachment === 'string') {
+        const body = Buffer.from(result.__attachment, 'utf8');
+        res.writeHead(200, {
+          'Content-Type': result.type || 'application/octet-stream',
+          'Content-Length': body.length,
+          'Content-Disposition': `attachment; filename="${result.name}"`,
+          'Cache-Control': 'no-store',
+        });
+        res.end(body);
+        return;
+      }
       sendJson(res, 200, result, cookies.length ? { 'Set-Cookie': cookies } : {});
     } catch (err) {
       if (err instanceof HttpError) {
