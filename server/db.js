@@ -269,6 +269,57 @@ CREATE TABLE IF NOT EXISTS order_needs (
   ordered_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_order_needs_status ON order_needs(status, id);
+
+-- Staff on the payroll (not the same as login users: a cleaner or a driver can be paid too).
+CREATE TABLE IF NOT EXISTS employees (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  job_title TEXT,
+  phone TEXT,
+  base_salary REAL NOT NULL DEFAULT 0 CHECK (base_salary >= 0),
+  hired_at TEXT,
+  notes TEXT,
+  active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+
+-- One salary paid for one month. net_paid = base_salary + bonus - deduction - advances_deducted.
+-- The money that actually left (net_paid) is also an expense row (expense_id), so it hits net profit and the drawer.
+CREATE TABLE IF NOT EXISTS salary_payments (
+  id INTEGER PRIMARY KEY,
+  employee_id INTEGER NOT NULL REFERENCES employees(id),
+  period TEXT NOT NULL,
+  pay_date TEXT NOT NULL,
+  base_salary REAL NOT NULL,
+  bonus REAL NOT NULL DEFAULT 0,
+  deduction REAL NOT NULL DEFAULT 0,
+  advances_deducted REAL NOT NULL DEFAULT 0,
+  net_paid REAL NOT NULL CHECK (net_paid >= 0),
+  method TEXT NOT NULL CHECK (method IN ('drawer','cash','bank')),
+  expense_id INTEGER REFERENCES expenses(id),
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  notes TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  UNIQUE (employee_id, period)
+);
+
+-- Money given before payday. It is an expense when given (expense_id) and is taken off the next salary
+-- (salary_payment_id). When the advances are more than a salary, the rest is carried to the next one as a
+-- 'carry' row (no expense: that money already left) made by that payment (carried_by_payment_id).
+CREATE TABLE IF NOT EXISTS salary_advances (
+  id INTEGER PRIMARY KEY,
+  employee_id INTEGER NOT NULL REFERENCES employees(id),
+  advance_date TEXT NOT NULL,
+  amount REAL NOT NULL CHECK (amount > 0),
+  method TEXT NOT NULL CHECK (method IN ('drawer','cash','bank','carry')),
+  expense_id INTEGER REFERENCES expenses(id),
+  salary_payment_id INTEGER REFERENCES salary_payments(id),
+  carried_by_payment_id INTEGER REFERENCES salary_payments(id),
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  notes TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_salary_advances_emp ON salary_advances(employee_id, salary_payment_id);
 `;
 
 const DEFAULT_SETTINGS = {

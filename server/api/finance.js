@@ -6,6 +6,7 @@ const v = require('../validate');
 const { isAdmin } = require('../security');
 const cash = require('../cash');
 const { clearNextPaymentIfSettled } = require('./supplier-accounts');
+const { isSalaryExpense } = require('./salaries');
 
 function register(router, { db }) {
   const range = (query) => {
@@ -152,6 +153,7 @@ function register(router, { db }) {
   router.del('/api/expenses/:id', 'admin', ({ params }) => {
     const e = db.prepare('SELECT * FROM expenses WHERE id = ?').get(Number(params.id));
     if (!e) throw notFound('المصروف غير موجود');
+    if (isSalaryExpense(db, e.id)) throw bad('هذا المصروف راتب أو سلفة: احذفه من صفحة الرواتب');
     assertShiftStillOpen(e.shift_id);
     db.prepare('DELETE FROM expenses WHERE id = ?').run(e.id);
     return { ok: true };

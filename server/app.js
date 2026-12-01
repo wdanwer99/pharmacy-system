@@ -19,6 +19,7 @@ function createApp({ db, config }) {
   require('./api/finance').register(router, { db });
   require('./api/supplier-accounts').register(router, { db });
   require('./api/needs').register(router, { db });
+  require('./api/salaries').register(router, { db });
 
   return async function handle(req, res) {
     const url = new URL(req.url, 'http://localhost');
