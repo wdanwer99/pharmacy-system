@@ -3,10 +3,13 @@
 export const state = { user: null, settings: {} };
 
 // ---------- API ----------
-export async function api(method, url, body) {
+/** `background`: a timed refresh the page makes by itself — it does not count as the user being active. */
+export async function api(method, url, body, { background = false } = {}) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (background) headers['X-Background'] = '1';
   const res = await fetch(url, {
     method,
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     credentials: 'same-origin',
     body: body === undefined ? undefined : JSON.stringify(body),
   });
@@ -30,6 +33,8 @@ export const GET = (u) => api('GET', u);
 export const POST = (u, b = {}) => api('POST', u, b);
 export const PUT = (u, b = {}) => api('PUT', u, b);
 export const DEL = (u) => api('DELETE', u, {});
+/** GET for timed refreshes (badges, alerts, price checks): keeps the session from counting as in use. */
+export const bgGET = (u) => api('GET', u, undefined, { background: true });
 
 export function qs(params) {
   const p = new URLSearchParams();

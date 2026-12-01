@@ -7,7 +7,9 @@ import { setHeader } from '../main.js';
 import { statCard } from '../widgets.js';
 import { icon } from '../icons.js';
 
-const KIND = { sale: 'بيع', debt: 'سداد دين' };
+const KIND = { sale: 'بيع', debt: 'سداد دين', exchange: 'كاش مقابل بنكك' };
+/** What a transfer paid for: a sale with cash for Bankak is one transfer for both. */
+const kindText = (r) => (r.kind === 'sale' && r.cash_out > 0 ? 'بيع + كاش' : KIND[r.kind]);
 
 export default async function bank(root) {
   setHeader('تحويلات بنكك', html`<button class="btn primary" id="xlsx">${icon('download')} تصدير Excel</button>`);
@@ -45,9 +47,11 @@ export default async function bank(root) {
         <tbody>${data.rows.length
           ? data.rows.map((r) => html`<tr class="${r.matched_at ? 'muted-row' : ''}">
               <td>${dateTime(r.created_at)}</td>
-              <td><a href="#/sales/${r.sale_id}">${r.invoice_no}</a>${r.sale_status === 'returned' ? html` <span class="badge danger">مرتجعة</span>` : ''}</td>
+              <td>${r.sale_id
+                ? html`<a href="#/sales/${r.sale_id}">${r.invoice_no}</a>${r.sale_status === 'returned' ? html` <span class="badge danger">مرتجعة</span>` : ''}`
+                : html`<span class="muted">—</span>`}</td>
               <td>${r.customer_name || html`<span class="muted">—</span>`}</td>
-              <td>${KIND[r.kind]}</td><td>${r.user_name}</td>
+              <td>${kindText(r)}${r.cash_out > 0 ? html`<br><small class="muted">كاش ${num(r.cash_out)}${r.sale_amount > 0 ? ` + فاتورة ${num(r.sale_amount)}` : ''}</small>` : ''}</td><td>${r.user_name}</td>
               <td class="num"><b>${num(r.amount)}</b></td>
               <td>${r.bank_ref
                 ? html`<b dir="ltr" style="letter-spacing:.15em">${r.bank_ref}</b>${r.duplicate ? html` <span class="badge danger" title="نفس الرقم مسجل أكثر من مرة في هذا اليوم">مكرر</span>` : ''}`
@@ -55,25 +59,25 @@ export default async function bank(root) {
               <td>${r.matched_at
                 ? html`<span class="badge ok" title="${dateTime(r.matched_at)} — ${r.matched_by_name || ''}">✓ مطابق</span>`
                 : html`<span class="badge">غير مطابق</span>`}</td>
-              <td class="btn-row"><button class="btn sm ${r.matched_at ? '' : 'primary'}" data-match="${r.id}">${r.matched_at ? 'إلغاء المطابقة' : 'مطابق'}</button>
-                <button class="btn sm" data-ref="${r.id}">${r.bank_ref ? 'تصحيح الرقم' : 'إضافة الرقم'}</button></td></tr>`)
+              <td class="btn-row"><button class="btn sm ${r.matched_at ? '' : 'primary'}" data-match="${r.key}">${r.matched_at ? 'إلغاء المطابقة' : 'مطابق'}</button>
+                <button class="btn sm" data-ref="${r.key}">${r.bank_ref ? 'تصحيح الرقم' : 'إضافة الرقم'}</button></td></tr>`)
           : html`<tr><td colspan="9">${empty('لا توجد تحويلات في هذه الفترة')}</td></tr>`}</tbody>
       </table></div></div>`;
   }
 
   function editRef(row) {
     modal({
-      title: `رقم عملية بنكك — فاتورة ${row.invoice_no}`,
+      title: row.invoice_no ? `رقم عملية بنكك — فاتورة ${row.invoice_no}` : 'رقم عملية بنكك — كاش مقابل بنكك',
       body: html`<form id="rf"><p>المبلغ: <b>${num(row.amount)}</b> — ${dateTime(row.created_at)}</p>
         <label class="field"><span>آخر 4 أرقام من العملية</span>
           <input name="bank_ref" inputmode="numeric" maxlength="4" dir="ltr" autocomplete="off" value="${row.bank_ref || ''}" style="letter-spacing:.2em;font-size:1.2rem"></label>
-        <p class="muted"><small>اتركه فارغاً لحذف الرقم.</small></p>
+        <p class="muted"><small>${row.cash_out > 0 ? 'صُرف كاش مقابل هذا التحويل: الرقم مطلوب ولا يمكن حذفه.' : 'اتركه فارغاً لحذف الرقم.'}</small></p>
         <button class="btn primary">حفظ</button></form>`,
       onMount(r, close) {
         $('#rf', r).addEventListener('submit', (e) => {
           e.preventDefault();
           busy(e.submitter, async () => {
-            await PUT('/api/bank-transfers/' + row.id, { bank_ref: e.target.bank_ref.value });
+            await PUT('/api/bank-transfers/' + row.key, { bank_ref: e.target.bank_ref.value });
             toast('تم الحفظ');
             close();
             load();
@@ -93,14 +97,14 @@ export default async function bank(root) {
   root.addEventListener('click', (e) => {
     const m = e.target.closest('[data-match]');
     if (m) {
-      const row = data.rows.find((r) => r.id === Number(m.dataset.match));
+      const row = data.rows.find((r) => r.key === m.dataset.match);
       return busy(m, async () => {
-        await POST(`/api/bank-transfers/${row.id}/match`, { matched: !row.matched_at });
+        await POST(`/api/bank-transfers/${row.key}/match`, { matched: !row.matched_at });
         await load();
       });
     }
     const ref = e.target.closest('[data-ref]');
-    if (ref) editRef(data.rows.find((r) => r.id === Number(ref.dataset.ref)));
+    if (ref) editRef(data.rows.find((r) => r.key === ref.dataset.ref));
   });
 
   // The sheet lists what is on screen (date range + filter), oldest first, like a bank statement.
@@ -108,8 +112,8 @@ export default async function bank(root) {
     busy(e.currentTarget, async () => {
       if (!data.rows.length) return toast('لا توجد تحويلات للتصدير', 'warn');
       const rows = [...data.rows].reverse().map((r) => [
-        r.created_at.slice(0, 10), r.created_at.slice(11, 16), r.bank_ref || '', r.amount, r.invoice_no, r.customer_name || '',
-        KIND[r.kind], r.user_name, r.sale_status === 'returned' ? 'مرتجعة' : '',
+        r.created_at.slice(0, 10), r.created_at.slice(11, 16), r.bank_ref || '', r.amount, r.invoice_no || '', r.customer_name || '',
+        kindText(r), r.user_name, r.sale_status === 'returned' ? 'مرتجعة' : '',
         r.matched_at ? 'مطابق' : 'غير مطابق', r.matched_at ? dateTime(r.matched_at) : '',
       ]);
       rows.push(['', '', 'الإجمالي', Math.round(data.rows.reduce((a, r) => a + r.amount, 0) * 100) / 100, `${data.rows.length} تحويل`]);

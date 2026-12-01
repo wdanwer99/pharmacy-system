@@ -1,5 +1,5 @@
 // Sidebar badge read-state and floating notifications for problems that need action now.
-import { state, GET, html, $, num, money, stockText, today } from './core.js';
+import { state, bgGET, html, $, num, money, stockText, today } from './core.js';
 import { icon } from './icons.js';
 
 // ---------- Storage (per user, per browser) ----------
@@ -130,7 +130,7 @@ export async function refreshCritical() {
   if (!state.user) return;
   let d;
   try {
-    d = await GET('/api/critical-alerts');
+    d = await bgGET('/api/critical-alerts');
   } catch {
     return;
   }

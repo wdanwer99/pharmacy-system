@@ -5,6 +5,7 @@
 //   sale_payments      money received from customers (negative rows are refunds)
 //   expenses           money spent on running the pharmacy
 //   supplier_payments  money paid to suppliers for received purchase orders
+//   cash_exchanges     cash handed out for a Bankak transfer of the same amount
 // A row that touches the physical drawer carries the shift it happened in, so the cash
 // that should be in the drawer when a shift closes can be worked out exactly.
 const { HttpError } = require('./http');
@@ -17,6 +18,27 @@ const PAYOUT_METHODS = ['drawer', 'cash', 'bank'];
 
 function currentShift(db) {
   return db.prepare('SELECT * FROM shifts WHERE closed_at IS NULL ORDER BY id DESC LIMIT 1').get() || null;
+}
+
+/**
+ * The cash the last closed shift left in the drawer: what the next shift should find when it opens.
+ * null when unknown (no shift yet, or the last one was closed before cash was carried between shifts).
+ */
+function carriedCash(db) {
+  const last = db.prepare('SELECT left_in_drawer FROM shifts WHERE closed_at IS NOT NULL ORDER BY id DESC LIMIT 1').get();
+  return last?.left_in_drawer ?? null;
+}
+
+/** The cash that should be in the drawer right now, across shifts (admin view), and the last time cash was taken out. */
+function drawerNow(db) {
+  const open = currentShift(db);
+  const lastTaken = db
+    .prepare(
+      `SELECT id, closed_at, taken_out, taken_out_note FROM shifts
+       WHERE closed_at IS NOT NULL AND taken_out > 0 ORDER BY id DESC LIMIT 1`
+    )
+    .get() || null;
+  return { cash: open ? shiftSummary(db, open).expected_cash : carriedCash(db), last_taken_out: lastTaken };
 }
 
 function requireShift(db) {
@@ -35,6 +57,19 @@ function recordSalePayment(db, { sale_id, amount, method, user_id, shift_id, not
   db.prepare(
     'INSERT INTO sale_payments (sale_id, amount, method, user_id, shift_id, note, bank_ref) VALUES (?,?,?,?,?,?,?)'
   ).run(sale_id, amount, method, user_id, shift_id ?? null, note, method === 'bank' ? bank_ref : null);
+}
+
+/**
+ * Cash taken from the drawer in return for a Bankak transfer of the same amount (bank_ref required: it is
+ * how the admin finds the transfer). sale_id: the sale paid by the same transfer, or null. Returns the row.
+ */
+function recordCashExchange(db, { amount, bank_ref, sale_id = null, shift_id, user_id, note = null }) {
+  if (!(amount > 0)) throw new HttpError(400, 'أدخل مبلغ الكاش');
+  if (!bank_ref) throw new HttpError(400, 'آخر 4 أرقام من عملية بنكك مطلوبة عند صرف كاش مقابل بنكك');
+  const id = db
+    .prepare('INSERT INTO cash_exchanges (amount, bank_ref, sale_id, shift_id, user_id, note) VALUES (?,?,?,?,?,?)')
+    .run(amount, bank_ref, sale_id, shift_id, user_id, note).lastInsertRowid;
+  return db.prepare('SELECT * FROM cash_exchanges WHERE id = ?').get(id);
 }
 
 /** Everything that happened in a shift, and the cash that should be in the drawer. */
@@ -71,13 +106,17 @@ function shiftSummary(db, shift) {
     card_received: v.round2(of('card', 'received') - of('card', 'refunded')),
     drawer_expenses: v.round2(expenses),
     drawer_supplier_payments: v.round2(suppliers),
+    // Cash handed out for Bankak transfers (the same amount came into the bank).
+    cash_exchanged: v.round2(
+      db.prepare('SELECT COALESCE(SUM(amount), 0) AS v FROM cash_exchanges WHERE shift_id = ?').get(shift.id).v
+    ),
   };
   s.expected_cash = v.round2(
-    s.opening_cash + s.cash_received - s.cash_refunded - s.drawer_expenses - s.drawer_supplier_payments
+    s.opening_cash + s.cash_received - s.cash_refunded - s.drawer_expenses - s.drawer_supplier_payments - s.cash_exchanged
   );
   return s;
 }
 
 module.exports = {
-  RECEIPT_METHODS, PAYOUT_METHODS, currentShift, requireShift, shiftFor, recordSalePayment, shiftSummary,
+  RECEIPT_METHODS, PAYOUT_METHODS, currentShift, carriedCash, drawerNow, requireShift, shiftFor, recordSalePayment, recordCashExchange, shiftSummary,
 };

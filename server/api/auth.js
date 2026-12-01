@@ -3,8 +3,13 @@ const { HttpError, bad, notFound } = require('../http');
 const { hashPassword, verifyPassword, newToken, hashToken } = require('../security');
 const v = require('../validate');
 
-// A session lasts one working day; staff log in again the next morning.
+// A session lasts at most one working day; staff log in again the next morning.
 const SESSION_HOURS = 12;
+// ...and ends sooner after an hour without real use (clicks, typing, scans). Background refreshes don't count.
+const IDLE_MS = 60 * 60 * 1000;
+// An open page checks in every minute (POST /api/heartbeat). When it stops for this long, the browser was
+// closed or the PC turned off, so the session ends — even if the browser restores its cookies on restart.
+const ALIVE_MS = 5 * 60 * 1000;
 const ROLES = ['admin', 'pharmacist'];
 // Sidebar pages the admin may hide from pharmacists (ids of the non-admin entries of NAV in public/js/main.js).
 const PHARMACIST_PAGES = ['dashboard', 'pos', 'shift', 'medicines', 'alerts', 'needs', 'sales', 'prescriptions',
@@ -44,11 +49,23 @@ function register(router, { db }) {
     }
     failures.delete(key);
     const token = newToken();
-    const expires = Date.now() + SESSION_HOURS * 3600 * 1000;
-    db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(Date.now());
-    db.prepare('INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)').run(hashToken(token), user.id, expires);
-    setCookie(`sid=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_HOURS * 3600}`);
+    const now = Date.now();
+    const expires = now + SESSION_HOURS * 3600 * 1000;
+    db.prepare('DELETE FROM sessions WHERE expires_at < ? OR last_active < ? OR last_seen < ?')
+      .run(now, now - IDLE_MS, now - ALIVE_MS);
+    db.prepare('INSERT INTO sessions (token, user_id, expires_at, last_active, last_seen) VALUES (?, ?, ?, ?, ?)')
+      .run(hashToken(token), user.id, expires, now, now);
+    // No Max-Age/Expires: a browser cookie that is dropped when the browser closes, never saved to disk.
+    setCookie(`sid=${token}; HttpOnly; SameSite=Strict; Path=/`);
     return { user: publicUser(user) };
+  });
+
+  // The open page checks in every minute; `active` = the user did something since the last check.
+  router.post('/api/heartbeat', 'user', ({ body, token }) => {
+    if (body.active === true) {
+      db.prepare('UPDATE sessions SET last_active = ? WHERE token = ?').run(Date.now(), hashToken(token));
+    }
+    return { ok: true };
   });
 
   router.post('/api/logout', 'user', ({ token, setCookie }) => {
@@ -157,16 +174,25 @@ function register(router, { db }) {
   });
 }
 
-/** Resolve the logged-in user from the session cookie. */
-function userFromToken(db, token) {
+/**
+ * Resolve the logged-in user from the session cookie, and record that the session is still in use.
+ * `background` = a request the page made by itself (a timed refresh): it keeps the page's check-in alive
+ * but is not user activity, so it never stops the session from ending after an hour without use.
+ */
+function userFromToken(db, token, { background = false } = {}) {
   if (!token) return null;
+  const now = Date.now();
+  const hash = hashToken(token);
   const row = db
     .prepare(
       `SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id
-       WHERE s.token = ? AND s.expires_at > ? AND u.active = 1`
+       WHERE s.token = ? AND s.expires_at > ? AND s.last_active > ? AND s.last_seen > ? AND u.active = 1`
     )
-    .get(hashToken(token), Date.now());
-  return row || null;
+    .get(hash, now, now - IDLE_MS, now - ALIVE_MS);
+  if (!row) return null;
+  if (background) db.prepare('UPDATE sessions SET last_seen = ? WHERE token = ?').run(now, hash);
+  else db.prepare('UPDATE sessions SET last_seen = ?, last_active = ? WHERE token = ?').run(now, now, hash);
+  return row;
 }
 
-module.exports = { register, userFromToken };
+module.exports = { register, userFromToken, IDLE_MS, ALIVE_MS };

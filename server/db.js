@@ -175,17 +175,23 @@ CREATE TABLE IF NOT EXISTS sale_item_batches (
   quantity INTEGER NOT NULL
 );
 
--- Cash drawer session. Only one is open at a time (closed_at IS NULL).
+-- Cash drawer session. Only one is open at a time (closed_at IS NULL). Cash can stay in the drawer
+-- for many shifts: what one shift leaves (left_in_drawer) is what the next one should find (carried_cash).
 CREATE TABLE IF NOT EXISTS shifts (
   id INTEGER PRIMARY KEY,
   user_id INTEGER NOT NULL REFERENCES users(id),
   opened_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-  opening_cash REAL NOT NULL DEFAULT 0,
+  opening_cash REAL NOT NULL DEFAULT 0,      -- counted when the shift opened
+  carried_cash REAL,                         -- left by the previous shift (NULL: unknown)
+  opening_difference REAL,                   -- opening_cash - carried_cash
   closed_at TEXT,
   closed_by INTEGER REFERENCES users(id),
   expected_cash REAL,
   counted_cash REAL,
   difference REAL,
+  taken_out REAL NOT NULL DEFAULT 0,         -- cash taken out of the drawer at closing
+  taken_out_note TEXT,                       -- where it went (owner, safe, bank)
+  left_in_drawer REAL,                       -- counted_cash - taken_out
   notes TEXT
 );
 
@@ -320,6 +326,25 @@ CREATE TABLE IF NOT EXISTS salary_advances (
   created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
 CREATE INDEX IF NOT EXISTS idx_salary_advances_emp ON salary_advances(employee_id, salary_payment_id);
+
+-- Cash for Bankak: the customer takes cash from the drawer and sends the same amount by Bankak (no fee).
+-- On its own (sale_id NULL), or with a sale paid by Bankak: the customer then transfers the sale total plus
+-- this amount in one transfer (the sale's bank payment row + this row). The cash leaves the drawer (shift_id).
+-- matched_at/by: ticked on the Bankak transfers page (a transfer with a sale is ticked on its sale payment).
+CREATE TABLE IF NOT EXISTS cash_exchanges (
+  id INTEGER PRIMARY KEY,
+  amount REAL NOT NULL CHECK (amount > 0),
+  bank_ref TEXT NOT NULL,
+  sale_id INTEGER REFERENCES sales(id),
+  shift_id INTEGER NOT NULL REFERENCES shifts(id),
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  note TEXT,
+  matched_at TEXT,
+  matched_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_cash_exchanges_shift ON cash_exchanges(shift_id);
+CREATE INDEX IF NOT EXISTS idx_cash_exchanges_sale ON cash_exchanges(sale_id);
 `;
 
 const DEFAULT_SETTINGS = {
@@ -383,6 +408,16 @@ function openDatabase(file, { backupDir = null } = {}) {
   addColumn(db, 'price_changes', 'batch_id', 'INTEGER REFERENCES price_batches(id)');
   // A price batch that is not a change of the default percentage (e.g. the one-time rounding below) says what it was.
   addColumn(db, 'price_batches', 'note', 'TEXT');
+  // Cash carried from shift to shift (see the shifts table).
+  addColumn(db, 'shifts', 'carried_cash', 'REAL');
+  addColumn(db, 'shifts', 'opening_difference', 'REAL');
+  addColumn(db, 'shifts', 'taken_out', 'REAL NOT NULL DEFAULT 0');
+  addColumn(db, 'shifts', 'taken_out_note', 'TEXT');
+  addColumn(db, 'shifts', 'left_in_drawer', 'REAL');
+  // Sessions end after an hour without real use (last_active) or once the browser is closed and its page
+  // stops checking in (last_seen). Older sessions have 0 in both, so they end and the user logs in again.
+  addColumn(db, 'sessions', 'last_active', 'INTEGER NOT NULL DEFAULT 0');
+  addColumn(db, 'sessions', 'last_seen', 'INTEGER NOT NULL DEFAULT 0');
   if (db.prepare('PRAGMA user_version').get().user_version < 2) {
     db.exec(`
       BEGIN;

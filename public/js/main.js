@@ -1,7 +1,8 @@
 // App shell: login, navigation and hash-based routing.
-import { state, GET, POST, html, $, $$, formData, busy, showError, toast, ROLE_LABELS, setTitle, installMoneyInputs } from './core.js';
+import { state, GET, bgGET, POST, html, $, $$, formData, busy, showError, toast, ROLE_LABELS, setTitle, installMoneyInputs } from './core.js';
 import { icon } from './icons.js';
 import { isBadgeSeen, markBadgeSeen, refreshCritical, clearCritical } from './notifications.js';
+import { startSessionWatch, stopSessionWatch } from './session.js';
 
 // Badges that count as read once opened; they stay hidden until the next day.
 const READ_ON_OPEN = ['alerts', 'needs'];
@@ -20,6 +21,7 @@ export const NAV = [
   { id: 'suppliers', href: '#/suppliers', label: 'الموردون', icon: 'truck' },
   { id: 'purchases', href: '#/purchases', label: 'أوامر الشراء', icon: 'cart' },
   { href: '#/bank', label: 'تحويلات بنكك', icon: 'bank', admin: true },
+  { href: '#/exchanges', label: 'الكاش مقابل بنكك', icon: 'exchange', admin: true },
   { href: '#/expenses', label: 'المصروفات', icon: 'wallet', admin: true },
   { href: '#/salaries', label: 'الرواتب والسلف', icon: 'payroll', admin: true },
   { href: '#/reports', label: 'التقارير', icon: 'chart', admin: true },
@@ -46,6 +48,7 @@ const ROUTES = [
   [/^\/purchases\/(new|\d+)$/, () => import('./pages/purchase-detail.js')],
   [/^\/shift$/, () => import('./pages/shift.js')],
   [/^\/bank$/, () => import('./pages/bank.js'), true],
+  [/^\/exchanges$/, () => import('./pages/exchanges.js'), true],
   [/^\/expenses$/, () => import('./pages/expenses.js'), true],
   [/^\/salaries$/, () => import('./pages/salaries.js'), true],
   [/^\/salaries\/(\d+)$/, () => import('./pages/salary-employee.js'), true],
@@ -104,7 +107,7 @@ async function syncHiddenPages() {
   if (!state.user || state.user.role === 'admin' || !$('#sidebar') || syncing) return;
   syncing = true;
   try {
-    const s = await GET('/api/settings');
+    const s = await bgGET('/api/settings');
     if ((s.pharmacist_hidden_pages || '') === (state.settings.pharmacist_hidden_pages || '')) return;
     state.settings = s;
     renderNav();
@@ -199,6 +202,7 @@ function renderShell() {
     try {
       await POST('/api/logout');
     } catch {}
+    stopSessionWatch();
     state.user = null;
     clearCritical();
     location.hash = '#/';
@@ -223,7 +227,7 @@ setInterval(tickClock, 30000);
 export async function refreshBadges() {
   refreshCritical();
   try {
-    const d = await GET('/api/dashboard');
+    const d = await bgGET('/api/dashboard');
     const set = (k, n) => {
       const el = $(`[data-badge="${k}"]`);
       if (el) {
@@ -288,7 +292,19 @@ export function setHeader(title, actions = '') {
 }
 
 window.addEventListener('hashchange', route);
-window.addEventListener('auth-required', () => clearCritical() || renderLogin('انتهت الجلسة، يرجى تسجيل الدخول مرة أخرى'));
+window.addEventListener('auth-required', () => {
+  stopSessionWatch();
+  clearCritical();
+  renderLogin('انتهت الجلسة، يرجى تسجيل الدخول مرة أخرى');
+});
+
+/** After an hour without using the system (see session.js). */
+function idleLogout() {
+  state.user = null;
+  clearCritical();
+  location.hash = '#/';
+  renderLogin('تم تسجيل خروجك تلقائياً بسبب عدم النشاط لمدة ساعة');
+}
 document.addEventListener('keydown', (e) => {
   if (!state.user) return;
   if (e.key === 'F2') {
@@ -301,6 +317,7 @@ async function boot() {
   try {
     state.settings = await GET('/api/settings');
   } catch {}
+  startSessionWatch(idleLogout);
   if (state.user.must_change_password) return renderForcedPasswordChange();
   renderShell();
 }

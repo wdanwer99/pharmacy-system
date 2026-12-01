@@ -22,7 +22,8 @@ function register(router, { db }) {
     const sale = db
       .prepare(
         `SELECT s.*, u.full_name AS user_name, c.name AS customer_name, c.phone AS customer_phone,
-           r.full_name AS returned_by_name
+           r.full_name AS returned_by_name,
+           COALESCE((SELECT SUM(x.amount) FROM cash_exchanges x WHERE x.sale_id = s.id), 0) AS cash_out
          FROM sales s JOIN users u ON u.id = s.user_id
          LEFT JOIN customers c ON c.id = s.customer_id
          LEFT JOIN users r ON r.id = s.returned_by
@@ -50,6 +51,9 @@ function register(router, { db }) {
     if (!items.length) throw bad('السلة فارغة');
     const payment_method = PAYMENT_METHODS.includes(body.payment_method) ? body.payment_method : 'cash';
     const bank_ref = payment_method === 'bank' || payment_method === 'split' ? v.bankRef(body.bank_ref) : null;
+    // Cash for Bankak with a sale: the customer also takes this much cash and transfers it with the total.
+    const cash_out = v.money(body.cash_out, 'الكاش المُعطى للعميل');
+    if (cash_out > 0 && payment_method !== 'bank') throw bad('الكاش مقابل بنكك يكون مع الدفع الكامل ببنكك فقط');
     const customer_id = v.id(body.customer_id, 'العميل');
     const prescription_id = v.id(body.prescription_id, 'الوصفة');
     if (payment_method === 'credit' && !customer_id) throw bad('البيع الآجل يتطلب اختيار عميل');
@@ -219,6 +223,9 @@ function register(router, { db }) {
           sale_id: saleId, amount: paid, method: payment_method === 'credit' ? 'cash' : payment_method,
           user_id: user.id, shift_id: shift.id, bank_ref,
         });
+      }
+      if (cash_out > 0) {
+        cash.recordCashExchange(db, { amount: cash_out, bank_ref, sale_id: saleId, shift_id: shift.id, user_id: user.id });
       }
 
       const insItem = db.prepare(

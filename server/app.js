@@ -6,7 +6,8 @@ const auth = require('./api/auth');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 // The only routes usable while `must_change_password` is set.
-const PASSWORD_CHANGE_ROUTES = new Set(['GET /api/me', 'POST /api/me/password', 'POST /api/logout', 'GET /api/settings']);
+const PASSWORD_CHANGE_ROUTES = new Set(['GET /api/me', 'POST /api/me/password', 'POST /api/logout', 'GET /api/settings',
+  'POST /api/heartbeat']);
 
 /** Build the request handler. `config` = { backupDir }. */
 function createApp({ db, config }) {
@@ -20,6 +21,7 @@ function createApp({ db, config }) {
   require('./api/supplier-accounts').register(router, { db });
   require('./api/needs').register(router, { db });
   require('./api/salaries').register(router, { db });
+  require('./api/cash-exchanges').register(router, { db });
 
   return async function handle(req, res) {
     const url = new URL(req.url, 'http://localhost');
@@ -45,7 +47,9 @@ function createApp({ db, config }) {
       }
 
       const token = parseCookies(req.headers.cookie).sid;
-      const user = auth.userFromToken(db, token);
+      // X-Background: 1 = a timed refresh the page made by itself, not something the user did.
+      const background = req.headers['x-background'] === '1' || m.route.pattern === '/api/heartbeat';
+      const user = auth.userFromToken(db, token, { background });
       const { access } = m.route;
       if (access !== 'public' && !user) throw new HttpError(401, 'يرجى تسجيل الدخول');
       if (access === 'admin' && user.role !== 'admin') throw new HttpError(403, 'هذه العملية متاحة للمدير فقط');

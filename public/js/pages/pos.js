@@ -1,6 +1,6 @@
 // Point of sale: barcode scanning, cart, payment, receipt printing.
 import {
-  GET, POST, html, $, $$, num, money, moneyH, modal, confirmDialog, showError, toast, busy, state,
+  GET, bgGET, POST, html, $, $$, num, money, moneyH, modal, confirmDialog, showError, toast, busy, state,
   PAYMENT_LABELS, dateOnly, isAdmin, ltr, packOf, stockText, stripName, BOX, boxLabel, splitParts, canEditSalePrice,
 } from '../core.js';
 import { setHeader, refreshBadges } from '../main.js';
@@ -26,11 +26,16 @@ const lsDel = (k) => {
   } catch {}
 };
 
+// The payment buttons of the till. "Cash for Bankak" is not a payment method of a sale: the customer takes cash
+// from the drawer and transfers the same amount (plus the cart total, if any) by Bankak; the sale itself is
+// then paid by Bankak.
+const POS_METHODS = { ...PAYMENT_LABELS, exchange: 'كاش مقابل بنكك' };
+
 // The open cart is saved in this browser, one per user, so it survives switching pages, a refresh, a new tab
 // and closing the browser. Every POS tab of the same user shows the same cart: a change in one tab reaches
 // the others through the `storage` event. It is kept until the sale is completed or "بيع جديد" empties it.
 const emptyCart = () => ({
-  items: [], customer: null, prescription: null, discount: 0, payment_method: 'cash', paid: '', bank_ref: '', bank_amount: '',
+  items: [], customer: null, prescription: null, discount: 0, payment_method: 'cash', paid: '', bank_ref: '', bank_amount: '', cash_out: '',
 });
 const cart = emptyCart();
 const cartKey = () => `posCart:${state.user?.id ?? ''}`;
@@ -67,8 +72,8 @@ function loadCart() {
     if (!canEditSalePrice()) fresh.items.forEach((i) => (i.unit_price = listPrice(i.medicine, i.pack)));
     if (d.customer && Number.isInteger(d.customer.id)) fresh.customer = d.customer;
     if (d.prescription && Number.isInteger(d.prescription.id)) fresh.prescription = d.prescription;
-    if (PAYMENT_LABELS[d.payment_method]) fresh.payment_method = d.payment_method;
-    for (const k of ['discount', 'paid', 'bank_ref', 'bank_amount']) {
+    if (POS_METHODS[d.payment_method]) fresh.payment_method = d.payment_method;
+    for (const k of ['discount', 'paid', 'bank_ref', 'bank_amount', 'cash_out']) {
       if (typeof d[k] === 'string' || typeof d[k] === 'number') fresh[k] = d[k];
     }
   }
@@ -87,6 +92,10 @@ const total = () => Math.max(0, Math.round((subtotal() - discountValue()) * 100)
 const isSplit = () => cart.payment_method === 'split';
 const bankAmount = () => (isSplit() ? Number(cart.bank_amount) || 0 : 0);
 const cashDue = () => Math.max(0, Math.round((total() - bankAmount()) * 100) / 100);
+// Cash for Bankak: the cash handed to the customer, and the one Bankak transfer that pays for it and the cart.
+const isExchange = () => cart.payment_method === 'exchange';
+const cashOut = () => (isExchange() ? Math.max(0, Number(cart.cash_out) || 0) : 0);
+const transferTotal = () => Math.round((total() + cashOut()) * 100) / 100;
 
 // A cart line sells whole boxes (`pack`, quantity in boxes, price per box) or strips / single units.
 // Stock is counted in strips and shared by the box line and the strip line of the same medicine.
@@ -210,7 +219,7 @@ export default async function pos(root) {
     if (!cart.items.length) return [];
     let rows;
     try {
-      rows = await GET('/api/medicines/prices?ids=' + cart.items.map((i) => i.medicine.id).join(','));
+      rows = await bgGET('/api/medicines/prices?ids=' + cart.items.map((i) => i.medicine.id).join(','));
     } catch {
       return []; // the server checks the prices again at checkout
     }
@@ -302,19 +311,24 @@ export default async function pos(root) {
       <div class="muted" style="text-align:center">الإجمالي</div>
       <div class="pos-total" id="pos-total"></div>
       <div class="pay-methods">
-        ${Object.entries(PAYMENT_LABELS).map(
+        ${Object.entries(POS_METHODS).map(
           ([k, label]) => html`<label><input type="radio" name="pm" value="${k}" ${cart.payment_method === k ? 'checked' : ''}>${label}</label>`
         )}
       </div>
       ${isSplit() ? html`<label class="field"><span>المبلغ المحوّل ببنكك *</span>
         <input type="text" inputmode="decimal" autocomplete="off" data-money min="0" id="bank-amount" value="${cart.bank_amount}" placeholder="مثال: 5000" style="font-size:1.2rem"></label>` : ''}
-      ${cart.payment_method === 'bank' || isSplit() ? html`<label class="field"><span>آخر 4 أرقام من عملية بنكك (اختياري)</span>
+      ${isExchange() ? html`<label class="field"><span>الكاش المُعطى للعميل من الدرج *</span>
+        <input type="text" inputmode="decimal" autocomplete="off" data-money min="0" id="cash-out" value="${cart.cash_out}" placeholder="مثال: 10000" style="font-size:1.2rem"></label>` : ''}
+      ${cart.payment_method === 'bank' || isSplit() || isExchange() ? html`<label class="field"><span>آخر 4 أرقام من عملية بنكك ${isExchange() ? '*' : '(اختياري)'}</span>
         <input id="bank-ref" inputmode="numeric" maxlength="4" dir="ltr" autocomplete="off" value="${cart.bank_ref || ''}" placeholder="مثال: 4821" style="letter-spacing:.2em;font-size:1.1rem"></label>` : ''}
       ${isSplit() ? html`<div class="pos-lines" id="split-cash"></div>` : ''}
-      <label class="field"><span>${cart.payment_method === 'credit' ? 'المدفوع الآن (اختياري)' : isSplit() ? 'النقد المستلم من العميل' : 'المبلغ المدفوع'}</span>
-        <input type="text" inputmode="decimal" autocomplete="off" data-money min="0" id="paid" value="${cart.paid}" style="font-size:1.2rem"></label>
+      ${isExchange()
+        ? html`<div id="exchange-sum"></div>`
+        : html`<label class="field"><span>${cart.payment_method === 'credit' ? 'المدفوع الآن (اختياري)' : isSplit() ? 'النقد المستلم من العميل' : 'المبلغ المدفوع'}</span>
+            <input type="text" inputmode="decimal" autocomplete="off" data-money min="0" id="paid" value="${cart.paid}" style="font-size:1.2rem"></label>`}
       <div id="pos-change"></div>
-      <button class="btn primary lg block" id="checkout" ${cart.items.length ? '' : 'disabled'}>إتمام البيع (F9)</button>
+      <button class="btn primary lg block" id="checkout" ${cart.items.length || isExchange() ? '' : 'disabled'}>${
+        isExchange() && !cart.items.length ? 'صرف الكاش (F9)' : 'إتمام البيع (F9)'}</button>
       <label class="check" style="margin-top:10px"><input type="checkbox" id="auto-print" ${lsGet('autoPrint', '1') === '1' ? 'checked' : ''}> طباعة الفاتورة تلقائياً</label>`;
 
     const custInput = $('#cust-search', side);
@@ -334,7 +348,15 @@ export default async function pos(root) {
     const paid = cart.paid === '' ? null : Number(cart.paid);
     const change = paid == null ? null : Math.round((paid - due) * 100) / 100;
     $('#pos-total', root).textContent = money(t);
-    $('#paid', root).placeholder = due;
+    if ($('#paid', root)) $('#paid', root).placeholder = due;
+    const ex = $('#exchange-sum', root);
+    if (ex) {
+      ex.innerHTML = html`
+        ${cart.items.length ? html`<div class="pos-lines"><span>الأدوية</span><b>${moneyH(t)}</b></div>` : ''}
+        <div class="pos-lines"><span>كاش للعميل من الدرج</span><b>${moneyH(cashOut())}</b></div>
+        <div class="pos-change">يحوّل العميل ببنكك: ${money(transferTotal())}</div>
+        <p class="muted" style="margin:4px 0 8px"><small>تأكد من وصول التحويل قبل تسليم الكاش.</small></p>`;
+    }
     const split = $('#split-cash', root);
     if (split) {
       const b = bankAmount();
@@ -392,9 +414,10 @@ export default async function pos(root) {
 
   root.addEventListener('input', (e) => {
     const el = e.target;
-    if (el.id === 'discount' || el.id === 'paid' || el.id === 'bank-amount') {
+    if (el.id === 'discount' || el.id === 'paid' || el.id === 'bank-amount' || el.id === 'cash-out') {
       if (el.id === 'discount') cart.discount = el.value;
       else if (el.id === 'bank-amount') cart.bank_amount = el.value;
+      else if (el.id === 'cash-out') cart.cash_out = el.value;
       else cart.paid = el.value;
       renderTotals();
     } else if (el.id === 'bank-ref') {
@@ -404,7 +427,7 @@ export default async function pos(root) {
   });
 
   root.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && ['paid', 'discount', 'bank-ref', 'bank-amount'].includes(e.target.id)) {
+    if (e.key === 'Enter' && ['paid', 'discount', 'bank-ref', 'bank-amount', 'cash-out'].includes(e.target.id)) {
       e.preventDefault();
       checkout($('#checkout', root));
     }
@@ -485,7 +508,18 @@ export default async function pos(root) {
   }
 
   async function checkout(btn) {
-    if (!cart.items.length || btn?.disabled) return;
+    if ((!cart.items.length && !isExchange()) || btn?.disabled) return;
+    if (isExchange()) {
+      if (!(cashOut() > 0)) {
+        $('#cash-out', root)?.focus();
+        return toast('أدخل مبلغ الكاش المُعطى للعميل', 'error');
+      }
+      if (!/^[0-9٠-٩]{4}$/.test(cart.bank_ref || '')) {
+        $('#bank-ref', root)?.focus();
+        return toast('آخر 4 أرقام من عملية بنكك مطلوبة عند صرف كاش', 'error');
+      }
+      if (!cart.items.length) return exchangeOnly(btn);
+    }
     const t = total();
     if (discountValue() > subtotal()) return toast('الخصم أكبر من المجموع', 'error');
     if (cart.payment_method === 'cash' && cart.paid !== '' && Number(cart.paid) < t) return toast('المبلغ المدفوع أقل من الإجمالي', 'error');
@@ -498,7 +532,7 @@ export default async function pos(root) {
       if (cart.paid !== '' && Number(cart.paid) < cashDue()) return toast(`النقد المستلم أقل من الباقي (${money(cashDue())})`, 'error');
     }
     if (cart.payment_method === 'credit' && !cart.customer) return toast('البيع الآجل يتطلب اختيار عميل', 'error');
-    const bankRef = cart.payment_method === 'bank' || isSplit() ? cart.bank_ref : '';
+    const bankRef = cart.payment_method === 'bank' || isSplit() || isExchange() ? cart.bank_ref : '';
     if (bankRef && !/^[0-9\u0660-\u0669]{4}$/.test(bankRef)) {
       $('#bank-ref', root)?.focus();
       return toast('رقم عملية بنكك يجب أن يكون آخر 4 أرقام فقط (أو اتركه فارغاً)', 'error');
@@ -544,9 +578,31 @@ export default async function pos(root) {
       rx_confirmed: rxConfirmed,
       bank_ref: bankRef,
       discount: isAdmin() ? Number(cart.discount) || 0 : 0,
-      payment_method: cart.payment_method,
+      // Cash for Bankak with a cart: the sale is paid in full by Bankak, and the cash goes with it.
+      payment_method: isExchange() ? 'bank' : cart.payment_method,
+      cash_out: isExchange() ? cashOut() : undefined,
       bank_amount: isSplit() ? bankAmount() : undefined,
-      paid: cart.paid === '' ? (cart.payment_method === 'credit' ? 0 : cashDue()) : Number(cart.paid),
+      paid: isExchange() ? t : cart.paid === '' ? (cart.payment_method === 'credit' ? 0 : cashDue()) : Number(cart.paid),
+    });
+  }
+
+  // Cash for Bankak with an empty cart: only the cash leaves the drawer, against the customer's transfer.
+  async function exchangeOnly(btn) {
+    const amount = cashOut();
+    const ref = cart.bank_ref;
+    const ok = await confirmDialog(`صرف ${money(amount)} كاش من الدرج مقابل تحويل بنكك بنفس المبلغ؟\nرقم العملية: ${ref}`,
+      { okText: 'صرف الكاش' });
+    if (!ok) return;
+    await busy(btn, async () => {
+      await POST('/api/cash-exchanges', { amount, bank_ref: ref });
+      clearCart();
+      renderCart();
+      modal({
+        title: 'تم صرف الكاش مقابل بنكك',
+        body: html`<div style="text-align:center"><div class="muted">سلّم العميل</div><div class="pos-total">${money(amount)}</div>
+          <div class="muted">مقابل تحويل بنكك رقم <b>${ltr(ref)}</b></div></div>`,
+        actions: html`<button class="btn primary" data-close autofocus>تم</button>`,
+      });
     });
   }
 
@@ -557,6 +613,8 @@ export default async function pos(root) {
         <div class="muted">الإجمالي</div><div class="pos-total">${money(sale.total)}</div>
         ${sale.payment_method === 'split' ? html`<div class="muted">ببنكك ${money(splitParts(sale).bank)} · نقداً ${money(splitParts(sale).cash)}</div>` : ''}
         ${sale.change_due > 0 ? html`<div class="pos-change">الباقي للعميل: ${money(sale.change_due)}</div>` : ''}
+        ${sale.cash_out > 0 ? html`<div class="pos-change">سلّم العميل كاش: ${money(sale.cash_out)}</div>
+          <div class="muted">إجمالي تحويل بنكك: ${money(sale.total + sale.cash_out)}</div>` : ''}
         ${sale.total - sale.paid > 0 ? html`<div class="pos-change neg">متبقي على العميل: ${money(sale.total - sale.paid)}</div>` : ''}
       </div>`,
       actions: html`<button class="btn primary" data-new autofocus>بيع جديد (Enter)</button>

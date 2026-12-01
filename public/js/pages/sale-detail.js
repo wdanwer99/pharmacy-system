@@ -33,6 +33,7 @@ export default async function saleDetail(root, [id]) {
           <dt>طريقة الدفع</dt><dd>${PAYMENT_LABELS[s.payment_method]}</dd>
           <dt>المدفوع</dt><dd>${moneyH(s.paid + (s.change_due || 0))}</dd>
           ${s.change_due > 0 ? html`<dt>الباقي</dt><dd>${moneyH(s.change_due)}</dd>` : ''}
+          ${s.cash_out > 0 ? html`<dt>كاش للعميل مقابل بنكك</dt><dd>${moneyH(s.cash_out)} <small class="muted">(إجمالي التحويل ${num(s.total + s.cash_out)})</small></dd>` : ''}
           ${due > 0 ? html`<dt>المتبقي (دين)</dt><dd class="text-danger">${moneyH(due)}</dd>` : ''}
           ${isAdmin() ? html`<dt>الربح</dt><dd class="text-ok">${moneyH(s.total - s.cost_total)}</dd>` : ''}
           ${s.notes ? html`<dt>ملاحظات</dt><dd>${s.notes}</dd>` : ''}

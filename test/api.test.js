@@ -438,9 +438,26 @@ test('settings and backups', async () => {
 // ---------------------------------------------------------------------------------------------
 test('shift closing reconciles the cash drawer', async () => {
   // Close the shift the earlier tests ran in, with the drawer exactly right.
+  // The owner takes the cash out and leaves 1,000 in the drawer for the next shift.
   const before = (await call('admin', 'GET', '/api/shifts/current')).data;
-  const closedFirst = await call('admin', 'POST', '/api/shifts/close', { counted_cash: before.summary.expected_cash });
+  const counted = before.summary.expected_cash;
+  assert.equal(before.drawer.cash, counted, 'admin sees the cash in the drawer now');
+  assert.equal(
+    (await call('admin', 'POST', '/api/shifts/close', { counted_cash: 100, taken_out: 101 })).status, 400,
+    'cannot take out more than was counted'
+  );
+  const closedFirst = await call('admin', 'POST', '/api/shifts/close', {
+    counted_cash: counted, taken_out: counted - 1000, taken_out_note: 'المالك',
+  });
   assert.equal(closedFirst.data.shift.difference, 0);
+  assert.equal(closedFirst.data.shift.taken_out, counted - 1000);
+  assert.equal(closedFirst.data.shift.taken_out_note, 'المالك');
+  assert.equal(closedFirst.data.shift.left_in_drawer, 1000);
+  const idle = (await call('admin', 'GET', '/api/shifts/current')).data;
+  assert.equal(idle.drawer.cash, 1000, 'with no shift open, the drawer holds what the last shift left');
+  assert.equal(idle.drawer.last_taken_out.taken_out, counted - 1000);
+  assert.equal((await call('ph', 'GET', '/api/shifts/current')).data.drawer, undefined, 'blind count when opening');
+  assert.equal((await call('ph', 'POST', '/api/shifts/open', {})).status, 400, 'the opening count is required');
   assert.equal((await call('ph', 'POST', '/api/sales', { items: [{ medicine_id: 1, quantity: 1 }] })).status, 409);
   const finBefore = (await call('admin', 'GET', '/api/reports/finance')).data;
   const receivablesBefore = finBefore.receivables;
@@ -449,7 +466,9 @@ test('shift closing reconciles the cash drawer', async () => {
     name: 'دواء الصندوق', sell_price: 100, cost_price: 60, initial_quantity: 100, expiry_date: v.today(300),
   })).data;
   const item = (quantity) => [{ medicine_id: med.id, quantity }];
-  assert.equal((await call('ph', 'POST', '/api/shifts/open', { opening_cash: 1000 })).status, 200);
+  const reopened = (await call('ph', 'POST', '/api/shifts/open', { opening_cash: 1000 })).data.shift;
+  assert.equal(reopened.carried_cash, 1000);
+  assert.equal(reopened.opening_difference, 0);
 
   // Cash 200, bank 100, credit 300 with 50 down.
   const cashSale = (await call('ph', 'POST', '/api/sales', { items: item(2), paid: 500 })).data;
@@ -536,6 +555,8 @@ test('shift closing reconciles the cash drawer', async () => {
   assert.equal(closed.data.shift.difference, -20);
   assert.equal(closed.data.shift.closed_by_name, 'سارة');
   assert.equal((await call('ph', 'POST', '/api/shifts/close', { counted_cash: 1 })).status, 409);
+  assert.equal(closed.data.shift.taken_out, 0, 'nothing taken out: all the cash stays in the drawer');
+  assert.equal(closed.data.shift.left_in_drawer, 950);
 
   // With the drawer closed: no cash may move, and what was counted cannot be deleted.
   assert.equal((await call('ph', 'POST', '/api/sales', { items: item(1) })).status, 409);
@@ -563,7 +584,19 @@ test('shift closing reconciles the cash drawer', async () => {
   assert.equal(fin.receivables, v.round2(receivablesBefore + 90));
   assert.equal(fin.payables, v.round2(finBefore.payables + 300));
   assert.equal(fin.shifts.shortage, 20);
+  assert.equal(fin.shifts.taken_out, counted - 1000);
+  assert.equal(fin.shifts.drawer_now, 950);
   assert.equal(rent.method, 'bank');
+
+  // Cash left in the drawer between shifts is checked when the next shift opens: 50 went missing.
+  const next = (await call('ph', 'POST', '/api/shifts/open', { opening_cash: 900 })).data.shift;
+  assert.equal(next.carried_cash, 950);
+  assert.equal(next.opening_difference, -50);
+  const nextView = (await call('admin', 'GET', '/api/shifts/current')).data;
+  assert.equal(nextView.summary.expected_cash, 900, 'the drawer is counted from what was found at opening');
+  const fin2 = (await call('admin', 'GET', `/api/reports/finance?from=${v.today()}&to=${v.today()}`)).data;
+  assert.equal(fin2.shifts.shortage, 70, 'shortage at closing (20) + shortage found at opening (50)');
+  assert.equal((await call('ph', 'POST', '/api/shifts/close', { counted_cash: 900, taken_out: 900 })).data.shift.left_in_drawer, 0);
 });
 
 test('upgrade: invoices made before money tracking get payment and refund rows', async () => {

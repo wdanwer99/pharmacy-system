@@ -1,47 +1,79 @@
-// Cash drawer shift: open with a counted float, close with a blind count, review history (admin).
+// Cash drawer shift. Cash can stay in the drawer for days: every shift opens by counting the drawer
+// (compared with what the last shift left) and closes by counting it again and saying how much cash
+// is taken out; the rest stays for the next shift. Admin: drawer balance now and the shift history.
 import {
   GET, POST, html, $, num, money, modal, busy, toast, formData, isAdmin, dateTime, today, empty, qs,
   showError, confirmDialog, RECEIPT_LABELS,
 } from '../core.js';
 import { setHeader } from '../main.js';
 
-/** How the expected drawer amount is built up. */
-function breakdown(s) {
+const near = (d) => Math.abs(d) < 0.005;
+const daysSince = (s) => Math.max(0, Math.floor((Date.now() - new Date(String(s).replace(' ', 'T'))) / 86400000));
+const plainNumber = (s) => Number(String(s ?? '').replace(/,/g, '')) || 0;
+
+/** How the expected drawer amount is built up: physical cash only. */
+function breakdown(s, shift) {
   const line = (label, value, sign = '') => html`<dt>${label}</dt><dd class="num">${sign}${num(value)}</dd>`;
   return html`<dl class="kv">
-    ${line('رصيد بداية الوردية', s.opening_cash)}
+    ${shift?.carried_cash != null ? html`<dt>تركته الوردية السابقة في الدرج</dt><dd class="num">${num(shift.carried_cash)}</dd>` : ''}
+    ${line('النقد المعدود عند فتح الوردية', s.opening_cash)}
+    ${shift?.opening_difference ? html`<dt>فرق الاستلام</dt><dd>${differenceBadge(shift.opening_difference)}</dd>` : ''}
     ${line('نقد مستلم (مبيعات وسداد ديون)', s.cash_received, '+ ')}
     ${line('مرتجعات نقدية', s.cash_refunded, '− ')}
     ${line('مصروفات من الدرج', s.drawer_expenses, '− ')}
     ${line('مدفوعات موردين من الدرج', s.drawer_supplier_payments, '− ')}
+    ${s.cash_exchanged ? line('كاش مقابل بنكك (خرج من الدرج)', s.cash_exchanged, '− ') : ''}
     <dt><b>المتوقع في الدرج</b></dt><dd class="num" style="font-size:1.15rem">${money(s.expected_cash)}</dd>
   </dl>
-  <hr style="border:0;border-top:1px solid var(--border);margin:12px 0">
-  <dl class="kv">
-    <dt>عدد الفواتير</dt><dd class="num">${num(s.sales_count)} — ${money(s.sales_total)}</dd>
-    <dt>تحويلات بنكية مستلمة</dt><dd class="num">${num(s.bank_received)}</dd>
-    <dt>مدفوعات بالبطاقة</dt><dd class="num">${num(s.card_received)}</dd>
-    <dt>مبيعات آجلة لم تُحصّل</dt><dd class="num">${num(s.unpaid_credit)}</dd>
-  </dl>`;
+  <details style="margin-top:12px">
+    <summary class="muted">معلومات أخرى — لا تدخل في حساب الدرج</summary>
+    <dl class="kv" style="margin-top:8px">
+      <dt>عدد الفواتير</dt><dd class="num">${num(s.sales_count)} — ${money(s.sales_total)}</dd>
+      <dt>تحويلات بنكية مستلمة</dt><dd class="num">${num(s.bank_received)}</dd>
+      ${s.cash_exchanged ? html`<dt>تحويلات بنكك مقابل كاش</dt><dd class="num">${num(s.cash_exchanged)}</dd>` : ''}
+      <dt>مدفوعات بالبطاقة</dt><dd class="num">${num(s.card_received)}</dd>
+      <dt>مبيعات آجلة لم تُحصّل</dt><dd class="num">${num(s.unpaid_credit)}</dd>
+    </dl>
+  </details>`;
 }
 
 function differenceBadge(d) {
-  if (d == null) return html`<span class="badge info">مفتوحة</span>`;
-  if (Math.abs(d) < 0.005) return html`<span class="badge ok">مطابق</span>`;
+  if (d == null) return html`<span class="badge info">—</span>`;
+  if (near(d)) return html`<span class="badge ok">مطابق</span>`;
   return d < 0 ? html`<span class="badge danger">عجز ${num(-d)}</span>` : html`<span class="badge warn">زيادة ${num(d)}</span>`;
 }
 
+function resultBox(d, what) {
+  const tone = near(d) ? 'ok' : d < 0 ? 'danger' : 'warn';
+  const text = near(d) ? `${what}: الدرج مطابق تماماً` : d < 0 ? `${what}: يوجد عجز ${money(-d)}` : `${what}: توجد زيادة ${money(d)}`;
+  return html`<div class="alert-box ${tone}"><b>${text}</b></div>`;
+}
+
+function openedResult(shift) {
+  if (shift.carried_cash == null) return toast('تم فتح الوردية');
+  modal({
+    title: `تم فتح الوردية رقم ${shift.id}`,
+    body: html`${resultBox(shift.opening_difference, 'عند الاستلام')}
+      <dl class="kv">
+        <dt>تركته الوردية السابقة</dt><dd>${money(shift.carried_cash)}</dd>
+        <dt>المعدود الآن</dt><dd>${money(shift.opening_cash)}</dd>
+        <dt>الفرق</dt><dd>${differenceBadge(shift.opening_difference)}</dd>
+      </dl>
+      ${near(shift.opening_difference) ? '' : html`<p class="muted" style="margin-bottom:0">أبلغ المدير بالفرق. سيُحسب الدرج من المبلغ المعدود الآن.</p>`}`,
+    actions: html`<button class="btn primary" data-close>تم</button>`,
+  });
+}
+
 function closedResult(shift) {
-  const d = shift.difference;
-  const tone = Math.abs(d) < 0.005 ? '' : d < 0 ? 'danger' : 'warn';
-  const text = Math.abs(d) < 0.005 ? 'الدرج مطابق تماماً' : d < 0 ? `يوجد عجز في الدرج: ${money(-d)}` : `توجد زيادة في الدرج: ${money(d)}`;
   modal({
     title: `تم إغلاق الوردية رقم ${shift.id}`,
-    body: html`<div class="alert-box ${tone}"><b>${text}</b></div>
+    body: html`${resultBox(shift.difference, 'عند الإغلاق')}
       <dl class="kv">
         <dt>المتوقع في الدرج</dt><dd>${money(shift.expected_cash)}</dd>
         <dt>المعدود فعلياً</dt><dd>${money(shift.counted_cash)}</dd>
-        <dt>الفرق</dt><dd>${differenceBadge(d)}</dd>
+        <dt>الفرق</dt><dd>${differenceBadge(shift.difference)}</dd>
+        <dt>أُخذ من الدرج</dt><dd>${money(shift.taken_out)}${shift.taken_out_note ? ` — ${shift.taken_out_note}` : ''}</dd>
+        <dt><b>بقي في الدرج للوردية التالية</b></dt><dd><b>${money(shift.left_in_drawer)}</b></dd>
         ${shift.notes ? html`<dt>ملاحظات</dt><dd>${shift.notes}</dd>` : ''}
       </dl>`,
     actions: html`<button class="btn primary" data-close>تم</button>`,
@@ -62,12 +94,14 @@ async function showShift(id) {
     body: html`
       <p class="muted" style="margin-top:0">من ${dateTime(s.opened_at)} ${s.closed_at ? html`إلى ${dateTime(s.closed_at)} (أغلقها ${s.closed_by_name || ''})` : '— ما زالت مفتوحة'}</p>
       <div class="cards c2">
-        <div>${breakdown(d.summary)}</div>
+        <div>${breakdown(d.summary, s)}</div>
         <div>
           ${s.closed_at ? html`<dl class="kv">
             <dt>المتوقع عند الإغلاق</dt><dd>${money(s.expected_cash)}</dd>
             <dt>المعدود فعلياً</dt><dd>${money(s.counted_cash)}</dd>
             <dt>الفرق</dt><dd>${differenceBadge(s.difference)}</dd>
+            <dt>أُخذ من الدرج</dt><dd>${money(s.taken_out)}${s.taken_out_note ? ` — ${s.taken_out_note}` : ''}</dd>
+            <dt>بقي في الدرج</dt><dd>${s.left_in_drawer == null ? '—' : money(s.left_in_drawer)}</dd>
             <dt>ملاحظات</dt><dd>${s.notes || '—'}</dd></dl>` : ''}
           ${d.expenses.length ? html`<h4 style="margin:14px 0 6px">مصروفات من الدرج</h4>
             <table class="tbl"><tbody>${d.expenses.map((e) => html`<tr><td>${e.category}</td><td>${e.description || ''}</td><td class="num">${num(e.amount)}</td></tr>`)}</tbody></table>` : ''}
@@ -79,11 +113,28 @@ async function showShift(id) {
       <div class="table-wrap" style="max-height:260px;overflow:auto"><table class="tbl">
         <thead><tr><th>الوقت</th><th>الفاتورة</th><th>الطريقة</th><th>المستخدم</th><th>البيان</th><th class="num">المبلغ</th></tr></thead>
         <tbody>${d.payments.length
-          ? d.payments.map((p) => html`<tr><td>${dateTime(p.created_at).slice(11)}</td><td><a href="#/sales/${p.sale_id}" data-close>${p.invoice_no}</a></td>
-              <td>${RECEIPT_LABELS[p.method] || p.method}</td><td>${p.user_name}</td><td>${p.note || ''}</td>
+          ? d.payments.map((p) => html`<tr class="${p.method === 'cash' ? '' : 'muted'}"><td>${dateTime(p.created_at).slice(11)}</td><td><a href="#/sales/${p.sale_id}" data-close>${p.invoice_no}</a></td>
+              <td>${RECEIPT_LABELS[p.method] || p.method}${p.method === 'cash' ? '' : ' (خارج الدرج)'}</td><td>${p.user_name}</td><td>${p.note || ''}</td>
               <td class="num ${p.amount < 0 ? 'text-danger' : ''}">${num(p.amount)}</td></tr>`)
           : html`<tr><td colspan="6">${empty('لا توجد حركة')}</td></tr>`}</tbody></table></div>`,
   });
+}
+
+/** Admin: the cash in the drawer now (it builds up over days until someone takes it out). */
+function drawerCard(drawer) {
+  const last = drawer.last_taken_out;
+  return html`<div class="card" style="margin-bottom:16px">
+    <header><h3>النقد في الدرج الآن</h3></header>
+    <div class="card-pad">
+      <div style="font-size:1.6rem;font-weight:700">${drawer.cash == null ? 'غير معروف' : money(drawer.cash)}</div>
+      <p class="muted" style="margin:6px 0 0">
+        ${last
+          ? html`آخر سحب من الدرج: ${money(last.taken_out)}${last.taken_out_note ? ` (${last.taken_out_note})` : ''} — ${dateTime(last.closed_at)}،
+              منذ ${num(daysSince(last.closed_at))} يوم`
+          : 'لم يُسحب نقد من الدرج بعد.'}
+      </p>
+    </div>
+  </div>`;
 }
 
 export default async function shiftPage(root) {
@@ -91,8 +142,9 @@ export default async function shiftPage(root) {
   const admin = isAdmin();
 
   async function render() {
-    const { shift, summary } = await GET('/api/shifts/current');
+    const { shift, summary, drawer } = await GET('/api/shifts/current');
     root.innerHTML = html`
+      ${admin && drawer ? drawerCard(drawer) : ''}
       <div class="cards c2">
         ${shift
           ? html`<div class="card">
@@ -100,16 +152,19 @@ export default async function shiftPage(root) {
               <div class="card-pad">
                 <dl class="kv" style="margin-bottom:12px">
                   <dt>فُتحت</dt><dd>${dateTime(shift.opened_at)} — ${shift.user_name}</dd>
-                  ${admin ? '' : html`<dt>رصيد البداية</dt><dd>${money(summary.opening_cash)}</dd><dt>عدد الفواتير</dt><dd>${num(summary.sales_count)}</dd>`}
+                  ${admin ? '' : html`<dt>النقد عند الفتح</dt><dd>${money(summary.opening_cash)}</dd><dt>عدد الفواتير</dt><dd>${num(summary.sales_count)}</dd>`}
                 </dl>
-                ${admin ? breakdown(summary) : ''}
+                ${admin ? breakdown(summary, shift) : ''}
               </div>
             </div>
             <form class="card" id="close-form">
               <header><h3>إغلاق الوردية</h3></header>
               <div class="card-pad">
-                <div class="alert-box">عدّ النقد الموجود في الدرج فعلياً وأدخل المبلغ. ${admin ? '' : 'سيظهر لك الفرق بعد الإغلاق.'}</div>
+                <div class="alert-box">عدّ كل النقد الموجود في الدرج فعلياً وأدخله. ثم أدخل المبلغ الذي ستأخذه من الدرج (إن وُجد)، والباقي يبقى في الدرج للوردية التالية. ${admin ? '' : 'سيظهر لك الفرق بعد الإغلاق.'}</div>
                 <label class="field"><span>النقد المعدود في الدرج *</span><input name="counted_cash" type="text" inputmode="decimal" autocomplete="off" data-money min="0" required style="font-size:1.2rem"></label>
+                <label class="field"><span>المبلغ المأخوذ من الدرج (للمالك / الخزنة / البنك)</span><input name="taken_out" type="text" inputmode="decimal" autocomplete="off" data-money min="0" value="0"></label>
+                <label class="field" id="taken-note" hidden><span>سُلّم إلى</span><input name="taken_out_note" maxlength="200" placeholder="مثال: المالك، الخزنة، إيداع بنكي"></label>
+                <p id="left-preview" class="muted" style="margin-top:0"></p>
                 <label class="field"><span>ملاحظات (سبب الفرق إن وُجد)</span><input name="notes" maxlength="500"></label>
                 <button class="btn primary">إغلاق الوردية</button>
               </div>
@@ -117,8 +172,9 @@ export default async function shiftPage(root) {
           : html`<form class="card" id="open-form">
               <header><h3>فتح وردية جديدة</h3><span class="badge">لا توجد وردية مفتوحة</span></header>
               <div class="card-pad">
-                <div class="alert-box">لا يمكن البيع أو استلام نقد قبل فتح الوردية. عدّ النقد الموجود في الدرج الآن (الفكّة) وأدخله.</div>
-                <label class="field"><span>النقد الموجود في الدرج الآن</span><input name="opening_cash" type="text" inputmode="decimal" autocomplete="off" data-money min="0" value="0" required style="font-size:1.2rem"></label>
+                <div class="alert-box">لا يمكن البيع أو استلام نقد قبل فتح الوردية. عدّ كل النقد الموجود في الدرج الآن وأدخله — سيُقارن بما تركته الوردية السابقة.</div>
+                ${admin && drawer?.cash != null ? html`<p class="muted">تركت الوردية السابقة في الدرج: <b>${money(drawer.cash)}</b></p>` : ''}
+                <label class="field"><span>النقد الموجود في الدرج الآن *</span><input name="opening_cash" type="text" inputmode="decimal" autocomplete="off" data-money min="0" required style="font-size:1.2rem"></label>
                 <button class="btn primary">فتح الوردية</button>
               </div>
             </form>`}
@@ -128,29 +184,49 @@ export default async function shiftPage(root) {
             <header><h3>سجل الورديات</h3>
               <div class="toolbar" style="margin:0"><label>من <input type="date" id="from" value="${today(-29)}"></label><label>إلى <input type="date" id="to" value="${today()}"></label></div></header>
             <div class="table-wrap"><table class="tbl">
-              <thead><tr><th>#</th><th>الفتح</th><th>الإغلاق</th><th>المستخدم</th><th class="num">الفواتير</th><th class="num">المتوقع</th><th class="num">المعدود</th><th>النتيجة</th><th>ملاحظات</th></tr></thead>
-              <tbody id="history"></tbody></table></div>
+              <thead><tr><th>#</th><th>الفتح</th><th>الإغلاق</th><th>المستخدم</th><th class="num">الفواتير</th><th>عند الاستلام</th>
+                <th class="num">المتوقع</th><th class="num">المعدود</th><th>عند الإغلاق</th><th class="num">أُخذ من الدرج</th><th class="num">بقي في الدرج</th><th>ملاحظات</th></tr></thead>
+              <tbody id="history"></tbody><tfoot id="history-total"></tfoot></table></div>
           </div>`
         : ''}`;
 
     $('#open-form', root)?.addEventListener('submit', (e) => {
       e.preventDefault();
       busy(e.submitter, async () => {
-        await POST('/api/shifts/open', formData(e.target));
-        toast('تم فتح الوردية');
+        const res = await POST('/api/shifts/open', formData(e.target));
         await render();
+        openedResult(res.shift);
       });
     });
-    $('#close-form', root)?.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const d = formData(e.target);
-      if (!(await confirmDialog(`إغلاق الوردية بمبلغ معدود ${money(Number(d.counted_cash) || 0)}؟\nلا يمكن التراجع عن الإغلاق.`, { okText: 'إغلاق الوردية' }))) return;
-      busy(e.submitter, async () => {
-        const res = await POST('/api/shifts/close', d);
-        await render();
-        closedResult(res.shift);
+
+    const closeForm = $('#close-form', root);
+    if (closeForm) {
+      const preview = () => {
+        const counted = plainNumber(closeForm.counted_cash.value);
+        const taken = plainNumber(closeForm.taken_out.value);
+        $('#taken-note', root).hidden = !(taken > 0);
+        const p = $('#left-preview', root);
+        p.className = taken > counted ? 'text-danger' : 'muted';
+        p.textContent = closeForm.counted_cash.value === ''
+          ? ''
+          : taken > counted ? 'المبلغ المأخوذ أكبر من النقد المعدود' : `سيبقى في الدرج للوردية التالية: ${money(counted - taken)}`;
+      };
+      closeForm.addEventListener('input', preview);
+      closeForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const d = formData(e.target);
+        const counted = plainNumber(d.counted_cash);
+        const taken = plainNumber(d.taken_out);
+        const msg = `إغلاق الوردية:\nالمعدود في الدرج ${money(counted)}\nالمأخوذ ${money(taken)}\nيبقى في الدرج ${money(counted - taken)}\nلا يمكن التراجع عن الإغلاق.`;
+        if (!(await confirmDialog(msg, { okText: 'إغلاق الوردية' }))) return;
+        busy(e.submitter, async () => {
+          const res = await POST('/api/shifts/close', d);
+          await render();
+          closedResult(res.shift);
+        });
       });
-    });
+    }
+
     if (admin) {
       root.querySelectorAll('#from, #to').forEach((el) => el.addEventListener('change', loadHistory));
       $('#history', root).addEventListener('click', (e) => {
@@ -169,11 +245,17 @@ export default async function shiftPage(root) {
       showError(err);
     }
     $('#history', root).innerHTML = rows.length
-      ? rows.map((s) => html`<tr class="clickable" data-id="${s.id}"><td>${s.id}</td><td>${dateTime(s.opened_at)}</td><td>${s.closed_at ? dateTime(s.closed_at) : '—'}</td>
-          <td>${s.user_name}</td><td class="num">${num(s.sales_count)}</td>
+      ? rows.map((s) => html`<tr class="clickable" data-id="${s.id}"><td>${s.id}</td><td>${dateTime(s.opened_at)}</td><td>${s.closed_at ? dateTime(s.closed_at) : html`<span class="badge info">مفتوحة</span>`}</td>
+          <td>${s.user_name}</td><td class="num">${num(s.sales_count)}</td><td>${s.carried_cash == null ? '—' : differenceBadge(s.opening_difference)}</td>
           <td class="num">${s.closed_at ? num(s.expected_cash) : '—'}</td><td class="num">${s.closed_at ? num(s.counted_cash) : '—'}</td>
-          <td>${differenceBadge(s.closed_at ? s.difference : null)}</td><td>${s.notes || ''}</td></tr>`).join('')
-      : html`<tr><td colspan="9">${empty('لا توجد ورديات في هذه الفترة')}</td></tr>`;
+          <td>${s.closed_at ? differenceBadge(s.difference) : '—'}</td>
+          <td class="num">${s.closed_at && s.taken_out ? num(s.taken_out) : '—'}</td>
+          <td class="num">${s.left_in_drawer == null ? '—' : num(s.left_in_drawer)}</td><td>${[s.taken_out_note, s.notes].filter(Boolean).join(' — ')}</td></tr>`).join('')
+      : html`<tr><td colspan="12">${empty('لا توجد ورديات في هذه الفترة')}</td></tr>`;
+    const taken = rows.reduce((t, s) => t + (s.taken_out || 0), 0);
+    $('#history-total', root).innerHTML = taken
+      ? html`<tr><td colspan="9"><b>مجموع ما أُخذ من الدرج في هذه الفترة</b></td><td class="num"><b>${num(taken)}</b></td><td colspan="2"></td></tr>`
+      : '';
   }
 
   await render();

@@ -64,6 +64,8 @@ export default async function reports(root) {
         <div class="card"><header><h3>الديون والصندوق</h3></header><div class="card-pad"><dl class="kv">
           <dt>ديون على العملاء (الآن)</dt><dd class="${fin.receivables > 0 ? 'text-warn' : ''}">${moneyH(fin.receivables)}</dd>
           <dt>مستحق للموردين (الآن)</dt><dd class="${fin.payables > 0 ? 'text-danger' : ''}">${moneyH(fin.payables)}</dd>
+          <dt>النقد في الدرج (الآن)</dt><dd>${fin.shifts.drawer_now == null ? '—' : moneyH(fin.shifts.drawer_now)}</dd>
+          <dt>أُخذ من الدرج في الفترة</dt><dd>${moneyH(fin.shifts.taken_out)}</dd>
           <dt>ورديات مغلقة في الفترة</dt><dd>${num(fin.shifts.count)}</dd>
           <dt>عجز الصندوق</dt><dd class="${fin.shifts.shortage > 0 ? 'text-danger' : ''}">${moneyH(fin.shifts.shortage)}</dd>
           <dt>زيادة الصندوق</dt><dd>${moneyH(fin.shifts.surplus)}</dd></dl>

@@ -55,6 +55,8 @@ function receiptHtml(sale) {
       <tr><td>ونقداً</td><td class="n">${num(splitParts(sale).cash)} ${cur}</td></tr>` : ''}
     <tr><td>المدفوع</td><td class="n">${num(sale.paid + (sale.change_due || 0))} ${cur}</td></tr>
     ${sale.change_due > 0 ? html`<tr><td>الباقي للعميل</td><td class="n">${num(sale.change_due)} ${cur}</td></tr>` : ''}
+    ${sale.cash_out > 0 ? html`<tr><td>كاش للعميل مقابل بنكك</td><td class="n">${num(sale.cash_out)} ${cur}</td></tr>
+      <tr><td>إجمالي التحويل ببنكك</td><td class="n">${num(sale.total + sale.cash_out)} ${cur}</td></tr>` : ''}
     ${due > 0 ? html`<tr><td><b>المتبقي (دين)</b></td><td class="n"><b>${num(due)} ${cur}</b></td></tr>` : ''}
   </table>
   <hr>

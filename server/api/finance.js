@@ -38,30 +38,43 @@ function register(router, { db }) {
       .get(id);
   }
 
-  // While a shift is open, only an admin sees how much cash should be in the drawer: the person
-  // closing it counts first ("blind count") and learns the difference afterwards.
+  // Only an admin sees how much cash should be in the drawer: the person opening or closing a shift
+  // counts first ("blind count") and learns the difference afterwards.
   router.get('/api/shifts/current', 'user', ({ user }) => {
+    const admin = isAdmin(user);
+    const drawer = admin ? cash.drawerNow(db) : undefined;
     const open = cash.currentShift(db);
-    if (!open) return { shift: null };
+    if (!open) return { shift: null, drawer };
     const shift = loadShift(open.id);
     const summary = cash.shiftSummary(db, shift);
     return {
       shift,
-      summary: isAdmin(user) ? summary : { sales_count: summary.sales_count, opening_cash: summary.opening_cash },
+      drawer,
+      summary: admin ? summary : { sales_count: summary.sales_count, opening_cash: summary.opening_cash },
     };
   });
 
+  // The drawer is counted when a shift opens and compared with what the last shift left in it,
+  // so cash that stays in the drawer for days is checked at every hand-over.
   router.post('/api/shifts/open', 'user', ({ body, user }) => {
-    const opening_cash = v.money(body.opening_cash, 'رصيد بداية الوردية');
+    const opening_cash = v.money(body.opening_cash, 'النقد الموجود في الدرج', { required: true });
     return transaction(db, () => {
       if (cash.currentShift(db)) throw new HttpError(409, 'توجد وردية مفتوحة بالفعل');
-      const r = db.prepare('INSERT INTO shifts (user_id, opening_cash) VALUES (?, ?)').run(user.id, opening_cash);
+      const carried = cash.carriedCash(db);
+      const r = db
+        .prepare('INSERT INTO shifts (user_id, opening_cash, carried_cash, opening_difference) VALUES (?, ?, ?, ?)')
+        .run(user.id, opening_cash, carried, carried == null ? null : v.round2(opening_cash - carried));
       return { shift: loadShift(Number(r.lastInsertRowid)) };
     });
   });
 
+  // Closing: count the drawer, then say how much cash is taken out of it (to the owner, the safe or the bank).
+  // The rest stays in the drawer for the next shift.
   router.post('/api/shifts/close', 'user', ({ body, user }) => {
     const counted = v.money(body.counted_cash, 'المبلغ المعدود في الدرج', { required: true });
+    const takenOut = v.money(body.taken_out, 'المبلغ المأخوذ من الدرج');
+    if (takenOut > counted) throw bad('المبلغ المأخوذ أكبر من النقد المعدود في الدرج');
+    const takenOutNote = takenOut ? v.text(body.taken_out_note, 'إلى من سُلّم المبلغ', { max: 200 }) : null;
     const notes = v.text(body.notes, 'ملاحظات', { max: 500 });
     return transaction(db, () => {
       const open = cash.requireShift(db);
@@ -69,8 +82,8 @@ function register(router, { db }) {
       const difference = v.round2(counted - summary.expected_cash);
       db.prepare(
         `UPDATE shifts SET closed_at = datetime('now','localtime'), closed_by = ?, expected_cash = ?, counted_cash = ?,
-           difference = ?, notes = ? WHERE id = ?`
-      ).run(user.id, summary.expected_cash, counted, difference, notes, open.id);
+           difference = ?, taken_out = ?, taken_out_note = ?, left_in_drawer = ?, notes = ? WHERE id = ?`
+      ).run(user.id, summary.expected_cash, counted, difference, takenOut, takenOutNote, v.round2(counted - takenOut), notes, open.id);
       return { shift: loadShift(open.id), summary };
     });
   });
@@ -213,19 +226,35 @@ function register(router, { db }) {
   // compare them with the pharmacy's bank statement and tick off the ones found there.
   router.get('/api/bank-transfers', 'admin', ({ query }) => {
     const { from, to } = range(query);
-    const all = db
+    // A sale paid by Bankak with cash for Bankak is one transfer: the sale's bank payment + the cash taken.
+    const payments = db
       .prepare(
-        `SELECT p.id, p.created_at, p.amount, p.bank_ref, p.matched_at, p.sale_id,
+        `SELECT 'p' || p.id AS key, p.id, p.created_at, p.amount + COALESCE(x.amount, 0) AS amount,
+           p.amount AS sale_amount, COALESCE(x.amount, 0) AS cash_out, p.bank_ref, p.matched_at, p.sale_id,
            CASE WHEN p.note = 'سداد دين' THEN 'debt' ELSE 'sale' END AS kind,
            s.invoice_no, s.status AS sale_status, c.name AS customer_name,
            u.full_name AS user_name, m.full_name AS matched_by_name
          FROM sale_payments p JOIN sales s ON s.id = p.sale_id
          LEFT JOIN customers c ON c.id = s.customer_id
          JOIN users u ON u.id = p.user_id LEFT JOIN users m ON m.id = p.matched_by
+         LEFT JOIN (SELECT sale_id, SUM(amount) AS amount FROM cash_exchanges WHERE sale_id IS NOT NULL GROUP BY sale_id) x
+           ON x.sale_id = p.sale_id AND p.note IS NULL
          WHERE p.method = 'bank' AND p.amount > 0 AND date(p.created_at) BETWEEN ? AND ?
          ORDER BY p.id DESC LIMIT 10000`
       )
       .all(from, to);
+    // Cash for Bankak without a sale.
+    const exchanges = db
+      .prepare(
+        `SELECT 'x' || x.id AS key, x.id, x.created_at, x.amount, 0 AS sale_amount, x.amount AS cash_out,
+           x.bank_ref, x.matched_at, NULL AS sale_id, 'exchange' AS kind,
+           NULL AS invoice_no, NULL AS sale_status, NULL AS customer_name,
+           u.full_name AS user_name, m.full_name AS matched_by_name
+         FROM cash_exchanges x JOIN users u ON u.id = x.user_id LEFT JOIN users m ON m.id = x.matched_by
+         WHERE x.sale_id IS NULL AND date(x.created_at) BETWEEN ? AND ? LIMIT 10000`
+      )
+      .all(from, to);
+    const all = [...payments, ...exchanges].sort((a, b) => b.created_at.localeCompare(a.created_at) || b.key.localeCompare(a.key));
     // The same 4 digits twice on one day is worth a second look (one transfer shown for two sales?).
     const seen = new Map();
     for (const r of all) {
@@ -252,27 +281,38 @@ function register(router, { db }) {
     return { from, to, rows, summary };
   });
 
-  const bankTransfer = (id) => {
-    const p = db.prepare("SELECT * FROM sale_payments WHERE id = ? AND method = 'bank' AND amount > 0").get(Number(id));
-    if (!p) throw notFound('التحويل غير موجود');
-    return p;
+  /** A row of the transfers list by its key: 'p12' = sale payment 12 (a plain 12 too), 'x5' = cash for Bankak 5. */
+  const bankTransfer = (key) => {
+    const [, kind = 'p', id] = /^([px]?)(\d+)$/.exec(String(key)) || [];
+    const row = kind === 'x'
+      ? db.prepare('SELECT * FROM cash_exchanges WHERE id = ? AND sale_id IS NULL').get(Number(id))
+      : db.prepare("SELECT * FROM sale_payments WHERE id = ? AND method = 'bank' AND amount > 0").get(Number(id));
+    if (!row) throw notFound('التحويل غير موجود');
+    return { row, table: kind === 'x' ? 'cash_exchanges' : 'sale_payments' };
   };
 
   // Tick / untick a transfer as found in the bank account.
   router.post('/api/bank-transfers/:id/match', 'admin', ({ params, body, user }) => {
-    const p = bankTransfer(params.id);
+    const { row, table } = bankTransfer(params.id);
     if (v.bool(body.matched)) {
-      db.prepare("UPDATE sale_payments SET matched_at = datetime('now','localtime'), matched_by = ? WHERE id = ?").run(user.id, p.id);
+      db.prepare(`UPDATE ${table} SET matched_at = datetime('now','localtime'), matched_by = ? WHERE id = ?`).run(user.id, row.id);
     } else {
-      db.prepare('UPDATE sale_payments SET matched_at = NULL, matched_by = NULL WHERE id = ?').run(p.id);
+      db.prepare(`UPDATE ${table} SET matched_at = NULL, matched_by = NULL WHERE id = ?`).run(row.id);
     }
     return { ok: true };
   });
 
   // Add or correct the 4 digits (the cashier skipped them or mistyped).
   router.put('/api/bank-transfers/:id', 'admin', ({ params, body }) => {
-    const p = bankTransfer(params.id);
-    db.prepare('UPDATE sale_payments SET bank_ref = ? WHERE id = ?').run(v.bankRef(body.bank_ref), p.id);
+    const { row, table } = bankTransfer(params.id);
+    const bank_ref = v.bankRef(body.bank_ref);
+    // Cash went out for this transfer: its digits are how it is found, so they can be corrected but not removed.
+    const exchange = table === 'cash_exchanges' || db.prepare('SELECT 1 FROM cash_exchanges WHERE sale_id = ?').get(row.sale_id);
+    if (!bank_ref && exchange) throw bad('لا يمكن حذف الرقم: صُرف كاش مقابل هذا التحويل');
+    transaction(db, () => {
+      db.prepare(`UPDATE ${table} SET bank_ref = ? WHERE id = ?`).run(bank_ref, row.id);
+      if (table === 'sale_payments' && exchange) db.prepare('UPDATE cash_exchanges SET bank_ref = ? WHERE sale_id = ?').run(bank_ref, row.sale_id);
+    });
     return { ok: true };
   });
 
@@ -328,11 +368,20 @@ function register(router, { db }) {
     const payables = db
       .prepare("SELECT COALESCE(SUM(total - paid), 0) AS v FROM purchase_orders WHERE status = 'received' AND total - paid > 0.005")
       .get().v;
+    // Shortage / surplus: found when a shift closes, and found when the next one opens (cash that went
+    // missing while it sat in the drawer between shifts).
     const shifts = db
       .prepare(
-        `SELECT COUNT(*) AS count, COALESCE(SUM(CASE WHEN difference < 0 THEN -difference END), 0) AS shortage,
-           COALESCE(SUM(CASE WHEN difference > 0 THEN difference END), 0) AS surplus
-         FROM shifts WHERE closed_at IS NOT NULL AND date(closed_at) BETWEEN :from AND :to`
+        `SELECT
+           (SELECT COUNT(*) FROM shifts WHERE closed_at IS NOT NULL AND date(closed_at) BETWEEN :from AND :to) AS count,
+           COALESCE(SUM(CASE WHEN d < 0 THEN -d END), 0) AS shortage,
+           COALESCE(SUM(CASE WHEN d > 0 THEN d END), 0) AS surplus,
+           (SELECT COALESCE(SUM(taken_out), 0) FROM shifts WHERE closed_at IS NOT NULL AND date(closed_at) BETWEEN :from AND :to) AS taken_out
+         FROM (
+           SELECT difference AS d FROM shifts WHERE closed_at IS NOT NULL AND date(closed_at) BETWEEN :from AND :to
+           UNION ALL
+           SELECT opening_difference FROM shifts WHERE opening_difference IS NOT NULL AND date(opened_at) BETWEEN :from AND :to
+         )`
       )
       .get(p);
 
@@ -352,7 +401,10 @@ function register(router, { db }) {
       expenses_by_category,
       receivables: v.round2(receivables),
       payables: v.round2(payables),
-      shifts: { count: shifts.count, shortage: v.round2(shifts.shortage), surplus: v.round2(shifts.surplus) },
+      shifts: {
+        count: shifts.count, shortage: v.round2(shifts.shortage), surplus: v.round2(shifts.surplus),
+        taken_out: v.round2(shifts.taken_out), drawer_now: cash.drawerNow(db).cash,
+      },
     };
   });
 }
