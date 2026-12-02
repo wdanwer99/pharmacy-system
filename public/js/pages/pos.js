@@ -319,8 +319,8 @@ export default async function pos(root) {
         <input type="text" inputmode="decimal" autocomplete="off" data-money min="0" id="bank-amount" value="${cart.bank_amount}" placeholder="مثال: 5000" style="font-size:1.2rem"></label>` : ''}
       ${isExchange() ? html`<label class="field"><span>الكاش المُعطى للعميل من الدرج *</span>
         <input type="text" inputmode="decimal" autocomplete="off" data-money min="0" id="cash-out" value="${cart.cash_out}" placeholder="مثال: 10000" style="font-size:1.2rem"></label>` : ''}
-      ${cart.payment_method === 'bank' || isSplit() || isExchange() ? html`<label class="field"><span>رقم عملية بنكك (4 خانات على الأقل) ${isExchange() ? '*' : '(اختياري)'}</span>
-        <input id="bank-ref" maxlength="24" autocapitalize="characters" spellcheck="false" dir="ltr" autocomplete="off" value="${cart.bank_ref || ''}" placeholder="مثال: 4821" style="letter-spacing:.2em;font-size:1.1rem"></label>` : ''}
+      ${cart.payment_method === 'bank' || isSplit() || isExchange() ? html`<label class="field"><span>رقم عملية بنكك — أكثر من رقم؟ افصل بفاصلة ${isExchange() ? '*' : '(اختياري)'}</span>
+        <input id="bank-ref" maxlength="250" autocapitalize="characters" spellcheck="false" dir="ltr" autocomplete="off" value="${cart.bank_ref || ''}" placeholder="مثال: 4821, 7390" style="letter-spacing:.1em;font-size:1.1rem"></label>` : ''}
       ${isSplit() ? html`<div class="pos-lines" id="split-cash"></div>` : ''}
       ${isExchange()
         ? html`<div id="exchange-sum"></div>`
@@ -533,9 +533,11 @@ export default async function pos(root) {
     }
     if (cart.payment_method === 'credit' && !cart.customer) return toast('البيع الآجل يتطلب اختيار عميل', 'error');
     const bankRef = cart.payment_method === 'bank' || isSplit() || isExchange() ? cart.bank_ref : '';
-    if (bankRef && !/^[A-Za-z0-9\u0660-\u0669\u06f0-\u06f9]{4,20}$/.test(bankRef.replace(/[\s-]/g, ''))) {
+    // One or more numbers (several transfers), separated by commas, spaces, "+" or "/"; each 4-20 letters/digits.
+    const refs = bankRef ? bankRef.replace(/-/g, '').split(/[\s,\u060c;+/]+/).filter(Boolean) : [];
+    if (refs.some((r) => !/^[A-Za-z0-9\u0660-\u0669\u06f0-\u06f9]{4,20}$/.test(r))) {
       $('#bank-ref', root)?.focus();
-      return toast('رقم عملية بنكك يجب أن يكون من 4 إلى 20 خانة: أرقام أو حروف إنجليزية (أو اتركه فارغاً)', 'error');
+      return toast('كل رقم عملية بنكك من 4 إلى 20 خانة (أرقام أو حروف إنجليزية)، وافصل بين الأرقام بفاصلة أو مسافة', 'error');
     }
     const needRx = [...new Set(cart.items.filter((i) => i.medicine.requires_prescription).map((i) => i.medicine.name))];
     let rxConfirmed = false;

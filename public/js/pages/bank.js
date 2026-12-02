@@ -69,8 +69,8 @@ export default async function bank(root) {
     modal({
       title: row.invoice_no ? `رقم عملية بنكك — فاتورة ${row.invoice_no}` : 'رقم عملية بنكك — كاش مقابل بنكك',
       body: html`<form id="rf"><p>المبلغ: <b>${num(row.amount)}</b> — ${dateTime(row.created_at)}</p>
-        <label class="field"><span>رقم العملية (4 إلى 20 خانة)</span>
-          <input name="bank_ref" maxlength="24" autocapitalize="characters" spellcheck="false" dir="ltr" autocomplete="off" value="${row.bank_ref || ''}" style="letter-spacing:.2em;font-size:1.2rem"></label>
+        <label class="field"><span>رقم العملية — أكثر من رقم؟ افصل بفاصلة</span>
+          <input name="bank_ref" maxlength="250" autocapitalize="characters" spellcheck="false" dir="ltr" autocomplete="off" value="${row.bank_ref || ''}" placeholder="مثال: 4821, 7390" style="letter-spacing:.1em;font-size:1.2rem"></label>
         <p class="muted"><small>${row.cash_out > 0 ? 'صُرف كاش مقابل هذا التحويل: الرقم مطلوب ولا يمكن حذفه.' : 'اتركه فارغاً لحذف الرقم.'}</small></p>
         <button class="btn primary">حفظ</button></form>`,
       onMount(r, close) {

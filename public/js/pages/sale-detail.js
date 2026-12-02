@@ -67,8 +67,8 @@ export default async function saleDetail(root, [id]) {
           <label class="field"><span>المبلغ</span><input name="amount" type="text" inputmode="decimal" autocomplete="off" data-money min="1" max="${due}" value="${due}" required></label>
           <label class="field"><span>طريقة الدفع</span><select name="method">
             ${Object.entries(RECEIPT_LABELS).map(([k, l]) => html`<option value="${k}">${l}</option>`)}</select></label>
-          <label class="field hidden" id="bank-ref-field"><span>رقم عملية بنكك (4 خانات على الأقل، اختياري)</span>
-            <input name="bank_ref" maxlength="24" autocapitalize="characters" spellcheck="false" title="من 4 إلى 20 خانة: أرقام أو حروف إنجليزية" dir="ltr" autocomplete="off" placeholder="مثال: 4821" style="letter-spacing:.2em"></label>
+          <label class="field hidden" id="bank-ref-field"><span>رقم عملية بنكك — أكثر من رقم؟ افصل بفاصلة (اختياري)</span>
+            <input name="bank_ref" maxlength="250" autocapitalize="characters" spellcheck="false" title="كل رقم من 4 إلى 20 خانة: أرقام أو حروف إنجليزية" dir="ltr" autocomplete="off" placeholder="مثال: 4821, 7390" style="letter-spacing:.1em"></label>
           <button class="btn primary">حفظ</button></form>`,
         onMount(r, close) {
           const syncRef = () => {

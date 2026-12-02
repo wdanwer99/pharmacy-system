@@ -637,8 +637,10 @@ test('bankak transfers: last 4 digits, admin list and matching', async () => {
   assert.equal((await call('ph', 'POST', '/api/sales', { items, payment_method: 'bank', bank_ref: '123' })).status, 400);
   assert.equal((await call('ph', 'POST', '/api/sales', { items, payment_method: 'bank', bank_ref: '123456789012345678901' })).status, 400);
   assert.equal((await call('ph', 'POST', '/api/sales', { items, payment_method: 'bank', bank_ref: '12#4' })).status, 400);
-  const long = (await call('ph', 'POST', '/api/sales', { items, payment_method: 'bank', bank_ref: 'trx-١٢٣ 456789' })).data;
-  assert.equal(long.payments[0].bank_ref, 'TRX123456789', 'full numbers with letters are kept, upper-cased, without spaces/dashes');
+  // Several transfers: numbers separated by commas, spaces, "+" or "/"; each one must be valid.
+  assert.equal((await call('ph', 'POST', '/api/sales', { items, payment_method: 'bank', bank_ref: '1234, 12' })).status, 400);
+  const long = (await call('ph', 'POST', '/api/sales', { items, payment_method: 'bank', bank_ref: 'trx-١٢٣4، 5555 / 66666666+5555' })).data;
+  assert.equal(long.payments[0].bank_ref, 'TRX1234, 5555, 66666666', 'upper-cased, dashes removed, repeats dropped');
   const withRef = (await call('ph', 'POST', '/api/sales', { items, payment_method: 'bank', bank_ref: '0042' })).data;
   assert.equal(withRef.payments[0].bank_ref, '0042');
   const arabic = (await call('ph', 'POST', '/api/sales', { items, payment_method: 'bank', bank_ref: '٠٠٤٢' })).data;
@@ -671,6 +673,7 @@ test('bankak transfers: last 4 digits, admin list and matching', async () => {
   assert.equal(mine.find((r) => r.sale_id === withRef.id).duplicate, true);
   assert.equal(mine.find((r) => r.sale_id === arabic.id).duplicate, true);
   assert.equal(mine.find((r) => r.sale_id === credit.id).duplicate, false);
+  assert.equal(list.rows.find((r) => r.sale_id === long.id).duplicate, false, 'one row repeating its own number is not a duplicate');
 
   // Matching against the bank statement.
   const row = mine.find((r) => r.sale_id === withRef.id);

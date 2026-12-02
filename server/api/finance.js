@@ -256,13 +256,11 @@ function register(router, { db }) {
       .all(from, to);
     const all = [...payments, ...exchanges].sort((a, b) => b.created_at.localeCompare(a.created_at) || b.key.localeCompare(a.key));
     // The same number twice on one day is worth a second look (one transfer shown for two sales?).
+    // A row may hold several numbers ("1234, 5678"): each one is checked on its own.
     const seen = new Map();
-    for (const r of all) {
-      if (!r.bank_ref) continue;
-      const key = r.created_at.slice(0, 10) + '|' + r.bank_ref;
-      seen.set(key, (seen.get(key) || 0) + 1);
-    }
-    for (const r of all) r.duplicate = !!r.bank_ref && seen.get(r.created_at.slice(0, 10) + '|' + r.bank_ref) > 1;
+    const keys = (r) => v.bankRefList(r.bank_ref).map((ref) => r.created_at.slice(0, 10) + '|' + ref);
+    for (const r of all) for (const k of keys(r)) seen.set(k, (seen.get(k) || 0) + 1);
+    for (const r of all) r.duplicate = keys(r).some((k) => seen.get(k) > 1);
 
     const sum = (rows) => v.round2(rows.reduce((a, r) => a + r.amount, 0));
     const matched = all.filter((r) => r.matched_at);

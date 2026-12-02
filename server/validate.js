@@ -51,19 +51,28 @@ function id(v, label) {
   return n;
 }
 
-/** Bankak transaction number (4-20 letters/digits: the last 4 digits or the full number), or null.
- * Arabic-Indic digits become 0-9, letters are upper-cased and spaces/dashes removed, so the same number always matches. */
+/**
+ * Bankak transaction number(s), or null. One sale can be paid by several transfers, so several numbers may be
+ * given, separated by commas, spaces, "+" or "/". Each is 4-20 letters/digits (the last 4 digits or the full
+ * number). Arabic digits become 0-9, letters are upper-cased and dashes removed, so the same number always
+ * matches. Stored as "1234, 5678".
+ */
 function bankRef(v) {
   const s = (v == null ? '' : String(v))
-    .trim()
-    .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x660))
-    .replace(/[\u06f0-\u06f9]/g, (d) => String(d.charCodeAt(0) - 0x6f0))
-    .replace(/[\s-]/g, '')
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x660))
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x6f0))
+    .replace(/-/g, '')
     .toUpperCase();
-  if (!s) return null;
-  if (!/^[A-Z0-9]{4,20}$/.test(s)) throw bad('رقم عملية بنكك يجب أن يكون من 4 إلى 20 خانة (أرقام أو حروف إنجليزية)');
-  return s;
+  const refs = s.split(/[\s,،;+/]+/).filter(Boolean);
+  if (!refs.length) return null;
+  if (refs.length > 10) throw bad('أقصى عدد لأرقام عمليات بنكك في الحقل هو 10');
+  const badRef = refs.find((r) => !/^[A-Z0-9]{4,20}$/.test(r));
+  if (badRef) throw bad(`رقم عملية بنكك "${badRef}" غير صحيح: كل رقم من 4 إلى 20 خانة (أرقام أو حروف إنجليزية)، وافصل بين الأرقام بفاصلة أو مسافة`);
+  return [...new Set(refs)].join(', ');
 }
+
+/** The separate numbers in a stored bank_ref ("1234, 5678" -> ["1234", "5678"]). */
+const bankRefList = (s) => (s ? String(s).split(/,\s*/).filter(Boolean) : []);
 
 const bool = (v) => (v === true || v === 1 || v === '1' || v === 'true' ? 1 : 0);
 
@@ -77,4 +86,4 @@ function today(offsetDays = 0) {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
 
-module.exports = { text, money, int, date, id, bankRef, bool, round2, today };
+module.exports = { text, money, int, date, id, bankRef, bankRefList, bool, round2, today };
