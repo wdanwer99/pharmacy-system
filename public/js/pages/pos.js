@@ -319,8 +319,8 @@ export default async function pos(root) {
         <input type="text" inputmode="decimal" autocomplete="off" data-money min="0" id="bank-amount" value="${cart.bank_amount}" placeholder="مثال: 5000" style="font-size:1.2rem"></label>` : ''}
       ${isExchange() ? html`<label class="field"><span>الكاش المُعطى للعميل من الدرج *</span>
         <input type="text" inputmode="decimal" autocomplete="off" data-money min="0" id="cash-out" value="${cart.cash_out}" placeholder="مثال: 10000" style="font-size:1.2rem"></label>` : ''}
-      ${cart.payment_method === 'bank' || isSplit() || isExchange() ? html`<label class="field"><span>آخر 4 أرقام من عملية بنكك ${isExchange() ? '*' : '(اختياري)'}</span>
-        <input id="bank-ref" inputmode="numeric" maxlength="4" dir="ltr" autocomplete="off" value="${cart.bank_ref || ''}" placeholder="مثال: 4821" style="letter-spacing:.2em;font-size:1.1rem"></label>` : ''}
+      ${cart.payment_method === 'bank' || isSplit() || isExchange() ? html`<label class="field"><span>رقم عملية بنكك (4 خانات على الأقل) ${isExchange() ? '*' : '(اختياري)'}</span>
+        <input id="bank-ref" maxlength="24" autocapitalize="characters" spellcheck="false" dir="ltr" autocomplete="off" value="${cart.bank_ref || ''}" placeholder="مثال: 4821" style="letter-spacing:.2em;font-size:1.1rem"></label>` : ''}
       ${isSplit() ? html`<div class="pos-lines" id="split-cash"></div>` : ''}
       ${isExchange()
         ? html`<div id="exchange-sum"></div>`
@@ -514,9 +514,9 @@ export default async function pos(root) {
         $('#cash-out', root)?.focus();
         return toast('أدخل مبلغ الكاش المُعطى للعميل', 'error');
       }
-      if (!/^[0-9٠-٩]{4}$/.test(cart.bank_ref || '')) {
+      if (!cart.bank_ref) {
         $('#bank-ref', root)?.focus();
-        return toast('آخر 4 أرقام من عملية بنكك مطلوبة عند صرف كاش', 'error');
+        return toast('رقم عملية بنكك مطلوب عند صرف كاش', 'error');
       }
       if (!cart.items.length) return exchangeOnly(btn);
     }
@@ -533,9 +533,9 @@ export default async function pos(root) {
     }
     if (cart.payment_method === 'credit' && !cart.customer) return toast('البيع الآجل يتطلب اختيار عميل', 'error');
     const bankRef = cart.payment_method === 'bank' || isSplit() || isExchange() ? cart.bank_ref : '';
-    if (bankRef && !/^[0-9\u0660-\u0669]{4}$/.test(bankRef)) {
+    if (bankRef && !/^[A-Za-z0-9\u0660-\u0669\u06f0-\u06f9]{4,20}$/.test(bankRef.replace(/[\s-]/g, ''))) {
       $('#bank-ref', root)?.focus();
-      return toast('رقم عملية بنكك يجب أن يكون آخر 4 أرقام فقط (أو اتركه فارغاً)', 'error');
+      return toast('رقم عملية بنكك يجب أن يكون من 4 إلى 20 خانة: أرقام أو حروف إنجليزية (أو اتركه فارغاً)', 'error');
     }
     const needRx = [...new Set(cart.items.filter((i) => i.medicine.requires_prescription).map((i) => i.medicine.name))];
     let rxConfirmed = false;

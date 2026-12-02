@@ -222,7 +222,7 @@ function register(router, { db }) {
   });
 
   // ---------------- Bank (Bankak) transfers ----------------
-  // Every transfer received from customers, with the last 4 digits the cashier typed, so the admin can
+  // Every transfer received from customers, with the transaction number the cashier typed, so the admin can
   // compare them with the pharmacy's bank statement and tick off the ones found there.
   router.get('/api/bank-transfers', 'admin', ({ query }) => {
     const { from, to } = range(query);
@@ -255,7 +255,7 @@ function register(router, { db }) {
       )
       .all(from, to);
     const all = [...payments, ...exchanges].sort((a, b) => b.created_at.localeCompare(a.created_at) || b.key.localeCompare(a.key));
-    // The same 4 digits twice on one day is worth a second look (one transfer shown for two sales?).
+    // The same number twice on one day is worth a second look (one transfer shown for two sales?).
     const seen = new Map();
     for (const r of all) {
       if (!r.bank_ref) continue;
@@ -302,7 +302,7 @@ function register(router, { db }) {
     return { ok: true };
   });
 
-  // Add or correct the 4 digits (the cashier skipped them or mistyped).
+  // Add or correct the number (the cashier skipped them or mistyped).
   router.put('/api/bank-transfers/:id', 'admin', ({ params, body }) => {
     const { row, table } = bankTransfer(params.id);
     const bank_ref = v.bankRef(body.bank_ref);

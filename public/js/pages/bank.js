@@ -1,4 +1,4 @@
-// Bankak transfers (admin): every transfer received from customers with the last 4 digits the cashier
+// Bankak transfers (admin): every transfer received from customers with the transaction number the cashier
 // typed. Export to Excel, compare with the pharmacy's bank account, and tick off the ones found there.
 import {
   GET, POST, PUT, html, $, num, moneyH, modal, busy, toast, today, empty, qs, showError, dateTime, downloadXlsx,
@@ -43,7 +43,7 @@ export default async function bank(root) {
         ${s.duplicates ? statCard('أرقام مكررة في نفس اليوم', num(s.duplicates), { tone: 'danger' }) : ''}
       </div>
       <div class="card"><div class="table-wrap"><table class="tbl">
-        <thead><tr><th>التاريخ والوقت</th><th>الفاتورة</th><th>العميل</th><th>النوع</th><th>استلمها</th><th class="num">المبلغ</th><th>آخر 4 أرقام</th><th>المطابقة</th><th></th></tr></thead>
+        <thead><tr><th>التاريخ والوقت</th><th>الفاتورة</th><th>العميل</th><th>النوع</th><th>استلمها</th><th class="num">المبلغ</th><th>رقم العملية</th><th>المطابقة</th><th></th></tr></thead>
         <tbody>${data.rows.length
           ? data.rows.map((r) => html`<tr class="${r.matched_at ? 'muted-row' : ''}">
               <td>${dateTime(r.created_at)}</td>
@@ -69,8 +69,8 @@ export default async function bank(root) {
     modal({
       title: row.invoice_no ? `رقم عملية بنكك — فاتورة ${row.invoice_no}` : 'رقم عملية بنكك — كاش مقابل بنكك',
       body: html`<form id="rf"><p>المبلغ: <b>${num(row.amount)}</b> — ${dateTime(row.created_at)}</p>
-        <label class="field"><span>آخر 4 أرقام من العملية</span>
-          <input name="bank_ref" inputmode="numeric" maxlength="4" dir="ltr" autocomplete="off" value="${row.bank_ref || ''}" style="letter-spacing:.2em;font-size:1.2rem"></label>
+        <label class="field"><span>رقم العملية (4 إلى 20 خانة)</span>
+          <input name="bank_ref" maxlength="24" autocapitalize="characters" spellcheck="false" dir="ltr" autocomplete="off" value="${row.bank_ref || ''}" style="letter-spacing:.2em;font-size:1.2rem"></label>
         <p class="muted"><small>${row.cash_out > 0 ? 'صُرف كاش مقابل هذا التحويل: الرقم مطلوب ولا يمكن حذفه.' : 'اتركه فارغاً لحذف الرقم.'}</small></p>
         <button class="btn primary">حفظ</button></form>`,
       onMount(r, close) {
@@ -118,7 +118,7 @@ export default async function bank(root) {
       ]);
       rows.push(['', '', 'الإجمالي', Math.round(data.rows.reduce((a, r) => a + r.amount, 0) * 100) / 100, `${data.rows.length} تحويل`]);
       await downloadXlsx(`تحويلات-بنكك-${data.from}-${data.to}.xlsx`, 'تحويلات بنكك',
-        ['التاريخ', 'الوقت', 'آخر 4 أرقام', 'المبلغ', 'رقم الفاتورة', 'العميل', 'النوع', 'استلمها', 'حالة الفاتورة', 'المطابقة', 'تاريخ المطابقة'],
+        ['التاريخ', 'الوقت', 'رقم العملية', 'المبلغ', 'رقم الفاتورة', 'العميل', 'النوع', 'استلمها', 'حالة الفاتورة', 'المطابقة', 'تاريخ المطابقة'],
         rows, [12, 8, 13, 14, 13, 24, 10, 18, 13, 12, 18]);
     })
   );

@@ -29,7 +29,7 @@ export default async function exchanges(root) {
         ${statCard('لم يُطابق تحويلها بعد', moneyH(s.unmatched_total), { tone: s.unmatched_count ? 'warn' : 'ok', sub: `${s.unmatched_count} عملية`, href: '#/bank' })}
       </div>
       <div class="card"><div class="table-wrap"><table class="tbl">
-        <thead><tr><th>التاريخ والوقت</th><th>الصيدلي</th><th class="num">الكاش</th><th>آخر 4 أرقام</th><th>مع فاتورة</th><th class="num">إجمالي التحويل</th><th>المطابقة</th><th></th></tr></thead>
+        <thead><tr><th>التاريخ والوقت</th><th>الصيدلي</th><th class="num">الكاش</th><th>رقم العملية</th><th>مع فاتورة</th><th class="num">إجمالي التحويل</th><th>المطابقة</th><th></th></tr></thead>
         <tbody>${data.rows.length
           ? data.rows.map((x) => html`<tr>
               <td>${dateTime(x.created_at)}</td><td>${x.user_name}</td><td class="num"><b>${num(x.amount)}</b></td>
@@ -57,7 +57,7 @@ export default async function exchanges(root) {
     });
   });
   $('#csv').addEventListener('click', () =>
-    downloadCsv(`كاش-مقابل-بنكك-${data.from}-${data.to}.csv`, ['التاريخ', 'الصيدلي', 'الكاش', 'آخر 4 أرقام', 'رقم الفاتورة', 'إجمالي التحويل', 'المطابقة'],
+    downloadCsv(`كاش-مقابل-بنكك-${data.from}-${data.to}.csv`, ['التاريخ', 'الصيدلي', 'الكاش', 'رقم العملية', 'رقم الفاتورة', 'إجمالي التحويل', 'المطابقة'],
       data.rows.map((x) => [dateTime(x.created_at), x.user_name, x.amount, x.bank_ref, x.invoice_no || '', x.amount + (x.sale_total || 0), x.matched ? 'مطابق' : 'غير مطابق']))
   );
   await load();

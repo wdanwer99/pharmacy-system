@@ -51,14 +51,17 @@ function id(v, label) {
   return n;
 }
 
-/** Last 4 digits of a bank (Bankak) transaction, or null. Arabic-Indic digits are accepted and normalised. */
+/** Bankak transaction number (4-20 letters/digits: the last 4 digits or the full number), or null.
+ * Arabic-Indic digits become 0-9, letters are upper-cased and spaces/dashes removed, so the same number always matches. */
 function bankRef(v) {
   const s = (v == null ? '' : String(v))
     .trim()
     .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x660))
-    .replace(/[\u06f0-\u06f9]/g, (d) => String(d.charCodeAt(0) - 0x6f0));
+    .replace(/[\u06f0-\u06f9]/g, (d) => String(d.charCodeAt(0) - 0x6f0))
+    .replace(/[\s-]/g, '')
+    .toUpperCase();
   if (!s) return null;
-  if (!/^\d{4}$/.test(s)) throw bad('رقم عملية بنكك يجب أن يكون آخر 4 أرقام فقط');
+  if (!/^[A-Z0-9]{4,20}$/.test(s)) throw bad('رقم عملية بنكك يجب أن يكون من 4 إلى 20 خانة (أرقام أو حروف إنجليزية)');
   return s;
 }
 

@@ -633,10 +633,12 @@ test('bankak transfers: last 4 digits, admin list and matching', async () => {
   const items = [{ medicine_id: med.id, quantity: 1 }];
   const before = (await call('admin', 'GET', `/api/bank-transfers?from=${v.today()}&to=${v.today()}`)).data.summary;
 
-  // The number is optional, but if given it must be exactly 4 digits. Leading zeros are kept.
+  // The number is optional, but if given it must be 4-20 letters/digits. Leading zeros are kept.
   assert.equal((await call('ph', 'POST', '/api/sales', { items, payment_method: 'bank', bank_ref: '123' })).status, 400);
-  assert.equal((await call('ph', 'POST', '/api/sales', { items, payment_method: 'bank', bank_ref: '12345' })).status, 400);
-  assert.equal((await call('ph', 'POST', '/api/sales', { items, payment_method: 'bank', bank_ref: '12a4' })).status, 400);
+  assert.equal((await call('ph', 'POST', '/api/sales', { items, payment_method: 'bank', bank_ref: '123456789012345678901' })).status, 400);
+  assert.equal((await call('ph', 'POST', '/api/sales', { items, payment_method: 'bank', bank_ref: '12#4' })).status, 400);
+  const long = (await call('ph', 'POST', '/api/sales', { items, payment_method: 'bank', bank_ref: 'trx-١٢٣ 456789' })).data;
+  assert.equal(long.payments[0].bank_ref, 'TRX123456789', 'full numbers with letters are kept, upper-cased, without spaces/dashes');
   const withRef = (await call('ph', 'POST', '/api/sales', { items, payment_method: 'bank', bank_ref: '0042' })).data;
   assert.equal(withRef.payments[0].bank_ref, '0042');
   const arabic = (await call('ph', 'POST', '/api/sales', { items, payment_method: 'bank', bank_ref: '٠٠٤٢' })).data;
@@ -656,8 +658,8 @@ test('bankak transfers: last 4 digits, admin list and matching', async () => {
 
   assert.equal((await call('ph', 'GET', '/api/bank-transfers')).status, 403);
   const list = (await call('admin', 'GET', `/api/bank-transfers?from=${v.today()}&to=${v.today()}`)).data;
-  assert.equal(list.summary.count, before.count + 4);
-  assert.equal(list.summary.total, v.round2(before.total + 100 + 100 + 100 + 40));
+  assert.equal(list.summary.count, before.count + 5);
+  assert.equal(list.summary.total, v.round2(before.total + 100 + 100 + 100 + 100 + 40));
   assert.equal(list.summary.missing_ref, before.missing_ref + 1);
   const mine = list.rows.filter((r) => [withRef.id, arabic.id, noRef.id, credit.id].includes(r.sale_id));
   assert.equal(mine.length, 4);
@@ -686,7 +688,7 @@ test('bankak transfers: last 4 digits, admin list and matching', async () => {
   // The admin can fill in or correct the digits.
   const blank = mine.find((r) => r.sale_id === noRef.id);
   assert.ok((await call('admin', 'GET', `/api/bank-transfers?${q}&status=noref`)).data.rows.some((r) => r.id === blank.id));
-  assert.equal((await call('admin', 'PUT', `/api/bank-transfers/${blank.id}`, { bank_ref: 'abcd' })).status, 400);
+  assert.equal((await call('admin', 'PUT', `/api/bank-transfers/${blank.id}`, { bank_ref: 'ab' })).status, 400);
   assert.equal((await call('admin', 'PUT', `/api/bank-transfers/${blank.id}`, { bank_ref: '5150' })).status, 200);
   assert.equal((await call('admin', 'GET', `/api/sales/${noRef.id}`)).data.payments[0].bank_ref, '5150');
   // Cash payments are not bank transfers.

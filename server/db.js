@@ -382,7 +382,7 @@ function openDatabase(file, { backupDir = null } = {}) {
   // payment (and refund, if returned) rows created once, so reports cover the old data too.
   addColumn(db, 'sales', 'shift_id', 'INTEGER REFERENCES shifts(id)');
   addColumn(db, 'purchase_orders', 'paid', 'REAL NOT NULL DEFAULT 0');
-  // Bank transfers: last 4 digits of the customer's transaction, and the admin's check against the bank account.
+  // Bank transfers: the customer's transaction number (last 4 digits or more), and the admin's check against the bank account.
   addColumn(db, 'sale_payments', 'bank_ref', 'TEXT');
   addColumn(db, 'sale_payments', 'matched_at', 'TEXT');
   addColumn(db, 'sale_payments', 'matched_by', 'INTEGER REFERENCES users(id)');

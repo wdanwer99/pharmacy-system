@@ -65,7 +65,7 @@ function recordSalePayment(db, { sale_id, amount, method, user_id, shift_id, not
  */
 function recordCashExchange(db, { amount, bank_ref, sale_id = null, shift_id, user_id, note = null }) {
   if (!(amount > 0)) throw new HttpError(400, 'أدخل مبلغ الكاش');
-  if (!bank_ref) throw new HttpError(400, 'آخر 4 أرقام من عملية بنكك مطلوبة عند صرف كاش مقابل بنكك');
+  if (!bank_ref) throw new HttpError(400, 'رقم عملية بنكك مطلوب عند صرف كاش مقابل بنكك');
   const id = db
     .prepare('INSERT INTO cash_exchanges (amount, bank_ref, sale_id, shift_id, user_id, note) VALUES (?,?,?,?,?,?)')
     .run(amount, bank_ref, sale_id, shift_id, user_id, note).lastInsertRowid;
