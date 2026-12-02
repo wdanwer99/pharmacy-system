@@ -3,6 +3,7 @@ import { state, GET, bgGET, POST, html, $, $$, formData, busy, showError, toast,
 import { icon } from './icons.js';
 import { isBadgeSeen, markBadgeSeen, refreshCritical, clearCritical } from './notifications.js';
 import { startSessionWatch, stopSessionWatch } from './session.js';
+import { installPasswordToggles } from './password-toggle.js';
 
 // Badges that count as read once opened; they stay hidden until the next day.
 const READ_ON_OPEN = ['alerts', 'needs'];
@@ -324,6 +325,7 @@ async function boot() {
 
 (async function start() {
   installMoneyInputs();
+  installPasswordToggles();
   try {
     const { user } = await GET('/api/me');
     state.user = user;

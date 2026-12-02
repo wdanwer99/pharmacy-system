@@ -114,6 +114,19 @@ textarea { min-height: 70px; resize: vertical; }
 input[type=checkbox] { width: 18px; height: 18px; min-height: 0; accent-color: var(--primary); }
 input[type=number], input[data-money] { direction: ltr; text-align: right; font-variant-numeric: tabular-nums; }
 input[type=date] { direction: ltr; text-align: right; }
+/* Password boxes (dir="ltr") get an eye button on their right edge to show/hide the password. */
+.pw-wrap { position: relative; display: block; }
+.field > .pw-wrap { font-size: inherit; font-weight: inherit; color: inherit; }
+.pw-wrap > input { padding-right: 42px; }
+.pw-toggle {
+  position: absolute; top: 50%; right: 4px; transform: translateY(-50%);
+  display: grid; place-items: center; width: 34px; height: 34px; padding: 0;
+  border: 0; border-radius: 6px; background: transparent; color: var(--muted); cursor: pointer;
+}
+.pw-toggle:hover, .pw-toggle[aria-pressed="true"] { color: var(--primary); background: var(--primary-soft); }
+.pw-toggle:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+/* Edge/IE draw their own reveal eye; keep only ours. */
+input::-ms-reveal { display: none; }
 .field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 12px; }
 .field > span { font-size: .88rem; font-weight: 600; color: #3b4753; }
 .field .hint { color: var(--muted); }
