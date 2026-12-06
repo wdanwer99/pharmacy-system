@@ -18,6 +18,7 @@ export default async function needs(root) {
   const canChange = (r) => admin || (r.status === 'open' && r.requested_by === state.user.id);
 
   setHeader('الطلبية القادمة', html`
+    <button class="btn" id="reorder" title="كميات مقترحة حسب سرعة البيع">${icon('chart')} اقتراح حسب المبيعات</button>
     <button class="btn" id="suggest" title="إضافة كل الأصناف النافدة أو تحت الحد الأدنى">${icon('alert')} إضافة النواقص تلقائياً</button>
     <button class="btn" id="print">${icon('print')} طباعة</button>
     <button class="btn" id="export">${icon('download')} تصدير Excel</button>`);
@@ -272,6 +273,13 @@ export default async function needs(root) {
       refreshBadges();
     })
   );
+  $('#reorder').addEventListener('click', () =>
+    reorderDialog(async () => {
+      tab = 'open';
+      await load();
+      refreshBadges();
+    })
+  );
   $('#print').addEventListener('click', () => window.print());
   $('#export').addEventListener('click', (e) =>
     busy(e.currentTarget, async () => {
@@ -289,4 +297,127 @@ export default async function needs(root) {
 
   await load();
   nameInput.focus();
+}
+
+// ----- Reorder suggestions from sales speed -----
+const lsGet = (k, d) => {
+  try {
+    return localStorage.getItem(k) ?? d;
+  } catch {
+    return d;
+  }
+};
+const lsSet = (k, val) => {
+  try {
+    localStorage.setItem(k, val);
+  } catch {}
+};
+
+function reorderDialog(onAdded) {
+  const admin = isAdmin();
+  let data = null;
+  modal({
+    title: 'اقتراح كميات الطلب حسب المبيعات',
+    wide: true,
+    body: html`
+      <p class="muted" style="margin-top:0">الكمية المقترحة = متوسط البيع اليومي × عدد الأيام المطلوب تغطيتها − المخزون الحالي − الكمية في أوامر شراء مفتوحة.
+        عدّل الكمية إن أردت، ثم حدد الأصناف واضغط "إضافة للطلبية".</p>
+      <div class="btn-row" style="align-items:flex-end;margin-bottom:10px">
+        <label class="field" style="margin:0"><span>حسب مبيعات آخر</span><select id="ro-days">
+          ${[14, 30, 60, 90, 180].map((d) => html`<option value="${d}">${d} يوم</option>`)}</select></label>
+        <label class="field" style="margin:0"><span>تكفي لمدة (يوم)</span>
+          <input id="ro-cover" type="number" min="1" max="365" step="1" style="width:110px"></label>
+        <span class="muted" id="ro-count"></span>
+      </div>
+      <div class="table-wrap" style="max-height:55vh;overflow:auto"><table class="tbl" id="ro-table"></table></div>`,
+    actions: html`<button class="btn primary" id="ro-add" disabled>إضافة للطلبية</button><button class="btn" data-close>إغلاق</button>`,
+    onMount(r, close) {
+      const daysSel = $('#ro-days', r);
+      const coverIn = $('#ro-cover', r);
+      daysSel.value = lsGet('reorderDays', '60');
+      if (!daysSel.value) daysSel.value = '60';
+      coverIn.value = lsGet('reorderCover', '30');
+      const unitOf = (x) => (packOf(x) > 1 ? BOX : x.unit || '');
+
+      const checked = () => $$('[data-ro]', r).filter((c) => c.checked);
+      const sync = () => {
+        const n = checked().length;
+        const btn = $('#ro-add', r);
+        btn.disabled = !n;
+        btn.textContent = n ? `إضافة للطلبية (${n})` : 'إضافة للطلبية';
+      };
+
+      async function load() {
+        const cover = Math.min(365, Math.max(1, Math.floor(Number(coverIn.value) || 30)));
+        coverIn.value = cover;
+        lsSet('reorderDays', daysSel.value);
+        lsSet('reorderCover', String(cover));
+        $('#ro-table', r).innerHTML = html`<tbody><tr><td class="muted">جارٍ الحساب…</td></tr></tbody>`;
+        try {
+          data = await GET(`/api/needs/reorder?days=${daysSel.value}&cover=${cover}`);
+        } catch (err) {
+          return showError(err);
+        }
+        const rows = data.rows;
+        $('#ro-count', r).textContent = `${rows.length} صنف`;
+        $('#ro-table', r).innerHTML = html`
+          <thead><tr><th style="width:36px"><input type="checkbox" id="ro-all" aria-label="تحديد الكل"></th>
+            <th>الصنف</th><th class="num">بيع يومي</th><th class="num">المخزون</th><th class="num">يكفي</th>
+            <th class="num">في أوامر شراء</th><th class="num">الكمية المقترحة</th>${admin ? html`<th class="num">التكلفة التقديرية</th>` : ''}</tr></thead>
+          <tbody>${rows.length
+            ? rows.map((x) => html`<tr>
+                <td>${x.on_list
+                  ? html`<input type="checkbox" disabled title="موجود في الطلبية">`
+                  : html`<input type="checkbox" data-ro="${x.medicine_id}" aria-label="تحديد ${x.name}">`}</td>
+                <td><b>${x.name}</b>${x.on_list ? html` <span class="badge">في الطلبية (${num(x.on_list)})</span>` : ''}
+                  <br><small class="muted">بيع ${stockText(x.sold, x)} خلال ${x.window_days} يوم</small></td>
+                <td class="num">${num(x.daily)}</td>
+                <td class="num"><span class="badge ${x.stock <= 0 ? 'danger' : x.days_left < 7 ? 'warn' : ''}">${stockText(x.stock, x)}</span></td>
+                <td class="num">${x.days_left === null ? '—' : `${num(x.days_left)} يوم`}</td>
+                <td class="num">${x.on_order ? stockText(x.on_order, x) : '—'}</td>
+                <td class="num"><input class="qty-edit" type="number" min="1" step="1" value="${x.quantity}" data-roq="${x.medicine_id}"
+                  aria-label="الكمية" ${x.on_list ? 'disabled' : ''}> ${unitOf(x)}</td>
+                ${admin ? html`<td class="num" data-cost="${x.medicine_id}">${x.cost_price ? num(x.cost_price * packOf(x) * x.quantity) : '—'}</td>` : ''}
+              </tr>`)
+            : html`<tr><td colspan="8">${empty('لا توجد اقتراحات — المخزون يكفي للفترة المحددة، أو لا توجد مبيعات في هذه الفترة')}</td></tr>`}
+          </tbody>`;
+        sync();
+      }
+
+      r.addEventListener('change', (e) => {
+        const el = e.target;
+        if (el === daysSel || el === coverIn) return load();
+        if (el.id === 'ro-all') $$('[data-ro]', r).forEach((c) => (c.checked = el.checked));
+        if (el.dataset.roq) {
+          const x = data.rows.find((y) => y.medicine_id === Number(el.dataset.roq));
+          const q = Math.max(1, Math.floor(Number(el.value) || 1));
+          el.value = q;
+          const cell = $(`[data-cost="${x.medicine_id}"]`, r);
+          if (cell && x.cost_price) cell.textContent = num(x.cost_price * packOf(x) * q);
+          const box = $(`[data-ro="${x.medicine_id}"]`, r);
+          if (box) box.checked = true;
+        }
+        sync();
+      });
+      coverIn.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          load();
+        }
+      });
+      $('#ro-add', r).addEventListener('click', (e) =>
+        busy(e.currentTarget, async () => {
+          const items = checked().map((c) => ({
+            medicine_id: Number(c.dataset.ro),
+            quantity: $(`[data-roq="${c.dataset.ro}"]`, r).value,
+          }));
+          const res = await POST('/api/needs/reorder', { days: data.days, cover: data.cover, items });
+          toast(`تمت إضافة ${res.added} صنف إلى الطلبية القادمة${res.skipped ? ` (${res.skipped} موجود مسبقاً)` : ''}`);
+          close();
+          await onAdded();
+        })
+      );
+      load();
+    },
+  });
 }

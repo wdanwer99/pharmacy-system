@@ -317,6 +317,9 @@ dl.kv dd { margin: 0; font-weight: 600; }
   .topbar { padding: 10px 16px; flex-wrap: wrap; }
   .grid.c2, .grid.c3, .grid.c4, .cards.c2, .cards.c3 { grid-template-columns: 1fr; }
   .span-2 { grid-column: auto; }
+  .daily .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .daily .stat { padding: 10px 12px; }
+  .daily-nav { flex-wrap: nowrap; }
 }
 
 /* ---------- Print (reports) ---------- */

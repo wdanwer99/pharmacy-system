@@ -126,6 +126,138 @@ function register(router, { db, config }) {
     return { from, to, totals, returned, by_day, by_payment, by_user, top_medicines, purchases, losses };
   });
 
+  // One day for the owner: sales and profit, money in by method, money out, returns, losses, drawer counts,
+  // and what needs attention now (debts, expiry, stock). Made to be read on a phone.
+  router.get('/api/reports/daily', 'admin', ({ query }) => {
+    const date = v.date(query.date, 'التاريخ') || v.today();
+    const day = { d: date };
+    const r2 = (o) => {
+      for (const k of Object.keys(o)) if (typeof o[k] === 'number') o[k] = v.round2(o[k]);
+      return o;
+    };
+    const salesOf = (d) =>
+      r2(
+        db
+          .prepare(
+            `SELECT COUNT(*) AS count, COALESCE(SUM(subtotal),0) AS gross, COALESCE(SUM(discount),0) AS discount,
+               COALESCE(SUM(total),0) AS revenue, COALESCE(SUM(cost_total),0) AS cost,
+               COALESCE(SUM(total - cost_total),0) AS profit, COALESCE(SUM(total - paid),0) AS credit
+             FROM sales WHERE status = 'completed' AND date(created_at) = :d`
+          )
+          .get({ d })
+      );
+    const sales = salesOf(date);
+    const prev = (n) => {
+      const t = new Date(date + 'T12:00:00');
+      t.setDate(t.getDate() - n);
+      return t.toISOString().slice(0, 10);
+    };
+    const yesterday = salesOf(prev(1));
+    const last_week = salesOf(prev(7));
+
+    // Money received that day by method (refunds taken off), and debts collected on older invoices.
+    const received = db
+      .prepare(
+        `SELECT method, COALESCE(SUM(CASE WHEN amount > 0 THEN amount END),0) AS received,
+           COALESCE(SUM(CASE WHEN amount < 0 THEN -amount END),0) AS refunded
+         FROM sale_payments WHERE date(created_at) = :d GROUP BY method`
+      )
+      .all(day)
+      .map(r2);
+    const debt_collected = r2(
+      db
+        .prepare(
+          `SELECT COUNT(*) AS count, COALESCE(SUM(p.amount),0) AS total FROM sale_payments p JOIN sales s ON s.id = p.sale_id
+           WHERE p.amount > 0 AND date(p.created_at) = :d AND date(s.created_at) < :d`
+        )
+        .get(day)
+    );
+    const returns = r2(
+      db
+        .prepare(
+          `SELECT COUNT(*) AS count, COALESCE(SUM(total),0) AS total FROM sales
+           WHERE status = 'returned' AND date(returned_at) = :d`
+        )
+        .get(day)
+    );
+    const expenses = db
+      .prepare(
+        `SELECT category, COUNT(*) AS count, SUM(amount) AS total FROM expenses
+         WHERE expense_date = :d GROUP BY category ORDER BY total DESC`
+      )
+      .all(day)
+      .map(r2);
+    const expenses_total = v.round2(expenses.reduce((a, e) => a + e.total, 0));
+    const supplier_payments = r2(
+      db.prepare('SELECT COUNT(*) AS count, COALESCE(SUM(amount),0) AS total FROM supplier_payments WHERE date(created_at) = :d').get(day)
+    );
+    const cash_exchanges = r2(
+      db.prepare('SELECT COUNT(*) AS count, COALESCE(SUM(amount),0) AS total FROM cash_exchanges WHERE date(created_at) = :d').get(day)
+    );
+    const losses = r2(
+      db
+        .prepare(
+          `SELECT COALESCE(SUM(-a.quantity_change * b.cost_price),0) AS value, COUNT(*) AS count
+           FROM stock_adjustments a JOIN batches b ON b.id = a.batch_id
+           WHERE a.quantity_change < 0 AND date(a.created_at) = :d`
+        )
+        .get(day)
+    );
+    const shifts = db
+      .prepare(
+        `SELECT sh.id, sh.opened_at, sh.closed_at, sh.expected_cash, sh.counted_cash, sh.difference, sh.opening_difference,
+           sh.taken_out, sh.taken_out_note, u.full_name AS user_name, cu.full_name AS closed_by_name
+         FROM shifts sh JOIN users u ON u.id = sh.user_id LEFT JOIN users cu ON cu.id = sh.closed_by
+         WHERE date(sh.opened_at) = :d OR date(sh.closed_at) = :d OR (sh.closed_at IS NULL AND date(sh.opened_at) <= :d)
+         ORDER BY sh.id`
+      )
+      .all(day);
+    const by_user = db
+      .prepare(
+        `SELECT u.full_name AS user_name, COUNT(*) AS count, SUM(s.total) AS revenue FROM sales s JOIN users u ON u.id = s.user_id
+         WHERE s.status = 'completed' AND date(s.created_at) = :d GROUP BY s.user_id ORDER BY revenue DESC`
+      )
+      .all(day)
+      .map(r2);
+    const top = db
+      .prepare(
+        `SELECT m.id, m.name, m.pack_size, m.unit, SUM(si.quantity) AS quantity, SUM(si.line_total) AS revenue
+         FROM sale_items si JOIN sales s ON s.id = si.sale_id JOIN medicines m ON m.id = si.medicine_id
+         WHERE s.status = 'completed' AND date(s.created_at) = :d GROUP BY m.id ORDER BY revenue DESC LIMIT 5`
+      )
+      .all(day)
+      .map(r2);
+
+    // Right now (not tied to the chosen day).
+    const today = v.today();
+    const critical = Number(db.prepare("SELECT value FROM settings WHERE key = 'critical_expiry_days'").get()?.value) || 7;
+    const stockSql = `SELECT m.min_stock, COALESCE((SELECT SUM(b.quantity) FROM batches b WHERE b.medicine_id = m.id AND b.expiry_date >= :t),0) AS stock
+                      FROM medicines m WHERE m.active = 1`;
+    const now = {
+      receivables: v.round2(
+        db.prepare("SELECT COALESCE(SUM(total - paid), 0) AS v FROM sales WHERE status = 'completed' AND total - paid > 0.005").get().v
+      ),
+      payables: v.round2(
+        db.prepare("SELECT COALESCE(SUM(total - paid), 0) AS v FROM purchase_orders WHERE status = 'received' AND total - paid > 0.005").get().v
+      ),
+      drawer_cash: cash.drawerNow(db).cash,
+      shift_open: !!cash.currentShift(db),
+      expired: db.prepare('SELECT COUNT(*) AS n FROM batches WHERE quantity > 0 AND expiry_date < ?').get(today).n,
+      expiring_soon: db
+        .prepare('SELECT COUNT(*) AS n FROM batches WHERE quantity > 0 AND expiry_date >= ? AND expiry_date <= ?')
+        .get(today, v.today(critical)).n,
+      critical_days: critical,
+      out_of_stock: db.prepare(`SELECT COUNT(*) AS n FROM (${stockSql}) WHERE stock <= 0`).get({ t: today }).n,
+      low_stock: db.prepare(`SELECT COUNT(*) AS n FROM (${stockSql}) WHERE stock > 0 AND stock <= min_stock`).get({ t: today }).n,
+    };
+
+    const net_profit = v.round2(sales.profit - expenses_total - losses.value);
+    return {
+      date, sales, yesterday, last_week, received, debt_collected, returns, expenses, expenses_total,
+      supplier_payments, cash_exchanges, losses, net_profit, shifts, by_user, top, now,
+    };
+  });
+
   router.get('/api/reports/inventory', 'admin', () => {
     const today = v.today();
     const value = db

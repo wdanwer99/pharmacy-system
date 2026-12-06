@@ -6,6 +6,7 @@ import {
 import { setHeader, refreshBadges } from '../main.js';
 import { medicinePicker, customerPicker, listenForScanner } from '../widgets.js';
 import { printReceipt } from '../receipt.js';
+import { sendSaleWhatsApp } from '../whatsapp.js';
 import { icon } from '../icons.js';
 
 const lsGet = (k, d) => {
@@ -621,9 +622,11 @@ export default async function pos(root) {
       </div>`,
       actions: html`<button class="btn primary" data-new autofocus>بيع جديد (Enter)</button>
         <button class="btn" data-print>${icon('print')} طباعة الفاتورة</button>
+        <button class="btn" data-wa>إرسال واتساب</button>
         <a class="btn" href="#/sales/${sale.id}" data-close>عرض الفاتورة</a>`,
       onMount(r, close) {
         $('[data-print]', r).addEventListener('click', () => printReceipt(sale));
+        $('[data-wa]', r).addEventListener('click', () => sendSaleWhatsApp(sale));
         $('[data-new]', r).addEventListener('click', () => {
           close();
           $('#pos-search')?.focus();

@@ -3,6 +3,7 @@ import { GET, POST, DEL, html, $, num, moneyH, money, isAdmin, dateTime, PAYMENT
 import { setHeader, refreshBadges } from '../main.js';
 import { printReceipt } from '../receipt.js';
 import { icon } from '../icons.js';
+import { sendSaleWhatsApp } from '../whatsapp.js';
 
 export default async function saleDetail(root, [id]) {
   async function render() {
@@ -10,6 +11,7 @@ export default async function saleDetail(root, [id]) {
     const due = Math.round((s.total - s.paid) * 100) / 100;
     setHeader(`فاتورة رقم ${s.invoice_no}`, html`
       <button class="btn primary" id="print">${icon('print')} طباعة</button>
+      <button class="btn" id="wa">إرسال واتساب</button>
       ${due > 0 && s.status === 'completed' ? html`<button class="btn" id="pay">تسجيل دفعة</button>` : ''}
       ${isAdmin() && s.status === 'completed' ? html`<button class="btn danger-outline" id="return">إرجاع الفاتورة</button>` : ''}
       <a class="btn" href="#/sales">رجوع</a>`);
@@ -51,6 +53,7 @@ export default async function saleDetail(root, [id]) {
         </table></div></div>` : ''}`;
 
     $('#print').addEventListener('click', () => printReceipt(s));
+    $('#wa').addEventListener('click', () => sendSaleWhatsApp(s));
     root.querySelectorAll('[data-del-x]').forEach((b) =>
       b.addEventListener('click', async () => {
         const x = s.cash_exchanges.find((r) => r.id === Number(b.dataset.delX));

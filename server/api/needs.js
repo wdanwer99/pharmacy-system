@@ -101,6 +101,85 @@ function register(router, { db }) {
     return { added: low.length };
   });
 
+  // Reorder suggestions from how fast each medicine sells: average daily sales over the last `days` days
+  // (or since the medicine was added, if newer, at least 7 days) × `cover` days, minus the stock and what is
+  // already on an open purchase order. Stock and sales are in strips; quantities are in boxes like the list.
+  function reorderSuggestions({ days, cover }) {
+    const today = v.today();
+    const from = v.today(-(days - 1));
+    const rows = db
+      .prepare(
+        `SELECT m.id, m.name, m.unit, m.pack_size, m.cost_price, m.min_stock, m.created_at,
+           COALESCE((SELECT SUM(b.quantity) FROM batches b WHERE b.medicine_id = m.id AND b.expiry_date >= :today), 0) AS stock,
+           s.sold,
+           COALESCE((SELECT SUM(i.quantity) FROM purchase_order_items i JOIN purchase_orders o ON o.id = i.purchase_order_id
+                     WHERE i.medicine_id = m.id AND o.status IN ('draft','ordered')), 0) AS on_order_boxes,
+           (SELECT n.quantity FROM order_needs n WHERE n.status = 'open' AND n.medicine_id = m.id) AS on_list
+         FROM medicines m
+         JOIN (SELECT si.medicine_id, SUM(si.quantity) AS sold FROM sale_items si JOIN sales s ON s.id = si.sale_id
+               WHERE s.status = 'completed' AND date(s.created_at) >= :from GROUP BY si.medicine_id) s ON s.medicine_id = m.id
+         WHERE m.active = 1`
+      )
+      .all({ today, from });
+    const out = [];
+    for (const m of rows) {
+      const pack = packSize(m);
+      const age = Math.floor((Date.parse(today) - Date.parse(String(m.created_at).slice(0, 10))) / 86400000) + 1;
+      const window = Math.max(7, Math.min(days, Number.isFinite(age) ? age : days));
+      const daily = m.sold / window;
+      const on_order = m.on_order_boxes * pack;
+      const want = Math.ceil(daily * cover) - Math.max(m.stock, 0) - on_order;
+      if (want <= 0) continue;
+      const quantity = Math.max(Math.ceil(want / pack), 1);
+      out.push({
+        medicine_id: m.id, name: m.name, unit: m.unit, pack_size: m.pack_size, cost_price: m.cost_price, min_stock: m.min_stock,
+        stock: m.stock, sold: m.sold, window_days: window, daily: Math.round(daily * 100) / 100,
+        days_left: daily > 0 ? Math.floor(Math.max(m.stock, 0) / daily) : null,
+        on_order, on_list: m.on_list ?? null, quantity,
+      });
+    }
+    out.sort((a, b) => a.days_left - b.days_left || b.daily - a.daily);
+    return out;
+  }
+  const reorderParams = (q) => ({
+    days: Math.min(v.int(q.days ?? 60, 'فترة المبيعات', { min: 7 }), 365),
+    cover: Math.min(v.int(q.cover ?? 30, 'يكفي لمدة', { min: 1 }), 365),
+  });
+
+  router.get('/api/needs/reorder', 'user', ({ query, user }) => {
+    const p = reorderParams(query);
+    return { ...p, rows: hideCosts(user, reorderSuggestions(p)) };
+  });
+
+  // Add the chosen suggestions to the list (quantities as edited, in boxes). Items already on the list are skipped.
+  router.post('/api/needs/reorder', 'user', ({ body, user }) => {
+    const p = reorderParams(body);
+    const items = Array.isArray(body.items) ? body.items : [];
+    if (!items.length) throw bad('اختر صنفاً واحداً على الأقل');
+    const byId = new Map(reorderSuggestions(p).map((s) => [s.medicine_id, s]));
+    let added = 0;
+    let skipped = 0;
+    transaction(db, () => {
+      for (const it of items) {
+        const id = v.id(it.medicine_id, 'الصنف');
+        const quantity = v.int(it.quantity, 'الكمية', { required: true, min: 1 });
+        const med = db.prepare('SELECT id, name FROM medicines WHERE id = ?').get(id);
+        if (!med) throw notFound('الدواء غير موجود');
+        if (db.prepare("SELECT 1 FROM order_needs WHERE status = 'open' AND medicine_id = ?").get(id)) {
+          skipped++;
+          continue;
+        }
+        const s = byId.get(id);
+        const note = s
+          ? `حسب المبيعات: ~${s.daily} يومياً${s.days_left !== null ? `، المخزون يكفي ${s.days_left} يوم` : ''}`
+          : 'حسب المبيعات';
+        addNeed({ medicine_id: id, name: med.name, quantity, note, user_id: user.id });
+        added++;
+      }
+    });
+    return { added, skipped };
+  });
+
   router.put('/api/needs/:id', 'user', ({ params, body, user }) => {
     const need = changeableNeed(params.id, user);
     const quantity = v.int(body.quantity ?? need.quantity, 'الكمية', { required: true, min: 1 });

@@ -2,11 +2,12 @@ import { GET, DEL, html, $, moneyH, isAdmin, dateTime, dateOnly, empty, PAYMENT_
 import { setHeader } from '../main.js';
 import { customerForm } from './customers.js';
 import { prescriptionForm } from './prescriptions.js';
+import { sendWhatsApp, debtMessage } from '../whatsapp.js';
 
 export default async function customerDetail(root, [id]) {
   async function render() {
     const c = await GET('/api/customers/' + id);
-    setHeader(c.name, html`<button class="btn" id="edit">تعديل</button><button class="btn" id="rx">وصفة جديدة</button>
+    setHeader(c.name, html`${c.balance > 0 ? html`<button class="btn" id="remind">تذكير بالدين (واتساب)</button>` : ''}<button class="btn" id="edit">تعديل</button><button class="btn" id="rx">وصفة جديدة</button>
       ${isAdmin() && !c.sales.length && !c.prescriptions.length ? html`<button class="btn danger-outline" id="del">حذف</button>` : ''}
       <a class="btn" href="#/customers">رجوع</a>`);
     root.innerHTML = html`
@@ -31,6 +32,8 @@ export default async function customerDetail(root, [id]) {
         </div>
       </div>`;
     $('#edit').addEventListener('click', () => customerForm(c, render));
+    $('#remind')?.addEventListener('click', () =>
+      sendWhatsApp({ phone: c.phone, text: debtMessage(c), title: `تذكير ${c.name} بالدين` }));
     $('#rx').addEventListener('click', () => prescriptionForm(null, render, { customer: { id: c.id, name: c.name } }));
     $('#del')?.addEventListener('click', async () => {
       if (!(await confirmDialog(`حذف العميل "${c.name}"؟`, { danger: true, okText: 'حذف' }))) return;

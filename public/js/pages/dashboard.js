@@ -23,7 +23,7 @@ export default async function dashboard(root) {
     <p class="muted" style="margin:0 0 14px">مرحباً ${state.user.full_name} 👋</p>
     <div class="stats">
       ${statCard('مبيعات اليوم', moneyH(d.today.revenue), { tone: 'ok', sub: `${d.today.count} فاتورة`, href: '#/sales' })}
-      ${isAdmin() ? statCard('ربح اليوم', moneyH(d.today.profit), { href: '#/reports' }) : ''}
+      ${isAdmin() ? statCard('ربح اليوم', moneyH(d.today.profit), { href: '#/daily', sub: 'ملخص اليوم الكامل ←' }) : ''}
       ${statCard('الوردية', d.shift_open ? 'مفتوحة' : 'مغلقة', { tone: d.shift_open ? 'ok' : 'warn', href: '#/shift', sub: d.shift_open ? 'أغلقها عند نهاية الدوام' : 'افتحها لبدء البيع' })}
       ${isAdmin() ? statCard('ديون على العملاء', moneyH(d.receivables), { tone: d.receivables > 0 ? 'warn' : '', href: '#/customers' }) : ''}
       ${isAdmin() ? statCard('مستحق للموردين', moneyH(d.payables), { tone: d.payables > 0 ? 'danger' : '', href: '#/suppliers' }) : ''}
