@@ -43,6 +43,13 @@ function register(router, { db }) {
          FROM sale_payments p JOIN users u ON u.id = p.user_id WHERE p.sale_id = ? ORDER BY p.id`
       )
       .all(id);
+    // Cash for Bankak given with this sale; an admin can undo one while its shift is open.
+    sale.cash_exchanges = db
+      .prepare(
+        `SELECT x.id, x.amount, x.bank_ref, sh.closed_at AS shift_closed_at
+         FROM cash_exchanges x JOIN shifts sh ON sh.id = x.shift_id WHERE x.sale_id = ? ORDER BY x.id`
+      )
+      .all(id);
     return sale;
   }
 
@@ -275,7 +282,8 @@ function register(router, { db }) {
     const rows = db
       .prepare(
         `SELECT s.*, u.full_name AS user_name, c.name AS customer_name,
-           (SELECT COUNT(*) FROM sale_items si WHERE si.sale_id = s.id) AS item_count
+           (SELECT COUNT(*) FROM sale_items si WHERE si.sale_id = s.id) AS item_count,
+           COALESCE((SELECT SUM(x.amount) FROM cash_exchanges x WHERE x.sale_id = s.id), 0) AS cash_out
          FROM sales s JOIN users u ON u.id = s.user_id LEFT JOIN customers c ON c.id = s.customer_id
          WHERE ${where.join(' AND ')} ORDER BY s.id DESC LIMIT 2000`
       )

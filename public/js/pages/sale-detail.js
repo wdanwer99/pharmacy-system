@@ -1,5 +1,5 @@
 // Single invoice: items, reprint, return, record credit payment.
-import { GET, POST, html, $, num, moneyH, money, isAdmin, dateTime, PAYMENT_LABELS, RECEIPT_LABELS, confirmDialog, modal, busy, toast, formData, soldQtyText } from '../core.js';
+import { GET, POST, DEL, html, $, num, moneyH, money, isAdmin, dateTime, PAYMENT_LABELS, RECEIPT_LABELS, confirmDialog, modal, busy, toast, formData, soldQtyText } from '../core.js';
 import { setHeader, refreshBadges } from '../main.js';
 import { printReceipt } from '../receipt.js';
 import { icon } from '../icons.js';
@@ -33,7 +33,10 @@ export default async function saleDetail(root, [id]) {
           <dt>طريقة الدفع</dt><dd>${PAYMENT_LABELS[s.payment_method]}</dd>
           <dt>المدفوع</dt><dd>${moneyH(s.paid + (s.change_due || 0))}</dd>
           ${s.change_due > 0 ? html`<dt>الباقي</dt><dd>${moneyH(s.change_due)}</dd>` : ''}
-          ${s.cash_out > 0 ? html`<dt>كاش للعميل مقابل بنكك</dt><dd>${moneyH(s.cash_out)} <small class="muted">(إجمالي التحويل ${num(s.total + s.cash_out)})</small></dd>` : ''}
+          ${s.cash_out > 0 ? html`<dt>كاش للعميل مقابل بنكك</dt><dd>${moneyH(s.cash_out)} <small class="muted">(إجمالي التحويل ${num(s.total + s.cash_out)})</small>
+            ${isAdmin() ? s.cash_exchanges.map((x) => x.shift_closed_at
+              ? html`<br><small class="muted">لا يمكن الإلغاء: الوردية مغلقة</small>`
+              : html`<button class="icon-btn" data-del-x="${x.id}" title="إلغاء الكاش مقابل بنكك">${icon('trash', 18)}</button>`) : ''}</dd>` : ''}
           ${due > 0 ? html`<dt>المتبقي (دين)</dt><dd class="text-danger">${moneyH(due)}</dd>` : ''}
           ${isAdmin() ? html`<dt>الربح</dt><dd class="text-ok">${moneyH(s.total - s.cost_total)}</dd>` : ''}
           ${s.notes ? html`<dt>ملاحظات</dt><dd>${s.notes}</dd>` : ''}
@@ -48,6 +51,18 @@ export default async function saleDetail(root, [id]) {
         </table></div></div>` : ''}`;
 
     $('#print').addEventListener('click', () => printReceipt(s));
+    root.querySelectorAll('[data-del-x]').forEach((b) =>
+      b.addEventListener('click', async () => {
+        const x = s.cash_exchanges.find((r) => r.id === Number(b.dataset.delX));
+        const msg = `إلغاء الكاش ${num(x.amount)} مقابل بنكك (رقم ${x.bank_ref}) من الفاتورة ${s.invoice_no}؟\nاستخدمه فقط إذا لم يخرج الكاش فعلاً من الدرج — الفاتورة نفسها تبقى كما هي.`;
+        if (!(await confirmDialog(msg, { danger: true, okText: 'إلغاء الكاش' }))) return;
+        await busy(null, async () => {
+          await DEL('/api/cash-exchanges/' + x.id);
+          toast('تم إلغاء الكاش مقابل بنكك');
+          render();
+        });
+      })
+    );
     $('#return')?.addEventListener('click', async () => {
       const reason = await confirmDialog(`إرجاع الفاتورة ${s.invoice_no} بالكامل؟\nسيتم إعادة كل الكميات إلى المخزون واستبعاد الفاتورة من المبيعات.`,
         { danger: true, okText: 'إرجاع', input: 'سبب الإرجاع' });

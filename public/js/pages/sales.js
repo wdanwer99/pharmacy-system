@@ -37,7 +37,7 @@ export default async function sales(root) {
     $('#rows').innerHTML = data.rows.length
       ? data.rows.map((s) => html`<tr class="clickable" data-id="${s.id}">
           <td><b>${s.invoice_no}</b></td><td>${dateTime(s.created_at)}</td><td>${s.customer_name || html`<span class="muted">—</span>`}</td>
-          <td>${s.user_name}</td><td>${PAYMENT_LABELS[s.payment_method]}</td><td class="num">${s.item_count}</td>
+          <td>${s.user_name}</td><td>${PAYMENT_LABELS[s.payment_method]}${s.cash_out > 0 ? html`<br><small class="muted">+ كاش ${num(s.cash_out)}</small>` : ''}</td><td class="num">${s.item_count}</td>
           <td class="num">${moneyH(s.total)}</td>
           <td>${s.status === 'returned' ? html`<span class="badge danger">مرتجع</span>` : s.total - s.paid > 0.001 ? html`<span class="badge warn">عليه ${num(s.total - s.paid)}</span>` : html`<span class="badge ok">مكتمل</span>`}</td></tr>`).join('')
       : html`<tr><td colspan="8">${empty('لا توجد فواتير في هذه الفترة')}</td></tr>`;
@@ -50,8 +50,8 @@ export default async function sales(root) {
     if (tr) location.hash = '#/sales/' + tr.dataset.id;
   });
   $('#csv').addEventListener('click', () =>
-    downloadCsv(`الفواتير-${data.from}-${data.to}.csv`, ['رقم الفاتورة', 'التاريخ', 'العميل', 'الصيدلي', 'طريقة الدفع', 'المجموع', 'الخصم', 'الإجمالي', 'المدفوع', 'الحالة'],
-      data.rows.map((s) => [s.invoice_no, s.created_at, s.customer_name, s.user_name, PAYMENT_LABELS[s.payment_method], s.subtotal, s.discount, s.total, s.paid, s.status === 'returned' ? 'مرتجع' : 'مكتمل']))
+    downloadCsv(`الفواتير-${data.from}-${data.to}.csv`, ['رقم الفاتورة', 'التاريخ', 'العميل', 'الصيدلي', 'طريقة الدفع', 'المجموع', 'الخصم', 'الإجمالي', 'المدفوع', 'كاش مقابل بنكك', 'الحالة'],
+      data.rows.map((s) => [s.invoice_no, s.created_at, s.customer_name, s.user_name, PAYMENT_LABELS[s.payment_method], s.subtotal, s.discount, s.total, s.paid, s.cash_out, s.status === 'returned' ? 'مرتجع' : 'مكتمل']))
   );
   await load();
 }

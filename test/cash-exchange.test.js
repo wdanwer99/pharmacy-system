@@ -93,6 +93,18 @@ test('matching and correcting the digits on the Bankak page', async () => {
   assert.equal((await exchanges()).rows.find((x) => x.sale_id).bank_ref, '3333');
 });
 
+test('cash with a sale can be undone from the invoice; the sale stays as it is', async () => {
+  const r = await sell({ payment_method: 'bank', bank_ref: '4444', cash_out: 2000 });
+  assert.equal(await expectedCash(), 33000);
+  const sale = (await call('admin', 'GET', `/api/sales/${r.data.id}`)).data;
+  assert.equal(sale.cash_exchanges.length, 1);
+  assert.equal(sale.cash_exchanges[0].shift_closed_at, null);
+  assert.equal((await call('admin', 'DELETE', `/api/cash-exchanges/${sale.cash_exchanges[0].id}`)).status, 200);
+  const after = (await call('admin', 'GET', `/api/sales/${r.data.id}`)).data;
+  assert.deepEqual([after.cash_out, after.cash_exchanges.length, after.status, after.paid], [0, 0, 'completed', 7000]);
+  assert.equal(await expectedCash(), 35000);
+});
+
 test('only the admin sees the list and deletes, and only while the shift is open', async () => {
   assert.equal((await call('ph', 'GET', '/api/cash-exchanges')).status, 403);
   const [latest, first] = (await exchanges()).rows;
