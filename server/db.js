@@ -405,6 +405,10 @@ function openDatabase(file, { backupDir = null } = {}) {
   // Profit percentage of one medicine (NULL = the default percentage); price_manual = 1: never priced automatically.
   addColumn(db, 'medicines', 'markup_percent', 'REAL');
   addColumn(db, 'medicines', 'price_manual', 'INTEGER NOT NULL DEFAULT 0');
+  // A typed sale price: its difference from the default percentage (56% with -4.8 = 51.2%), see pricing.js.
+  addColumn(db, 'medicines', 'markup_offset', 'REAL');
+  // How the medicine was priced before a price change that also changed it (JSON), so undo puts it back.
+  addColumn(db, 'price_changes', 'old_pricing', 'TEXT');
   addColumn(db, 'price_changes', 'batch_id', 'INTEGER REFERENCES price_batches(id)');
   // A price batch that is not a change of the default percentage (e.g. the one-time rounding below) says what it was.
   addColumn(db, 'price_batches', 'note', 'TEXT');

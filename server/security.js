@@ -39,6 +39,7 @@ function hideCosts(user, data) {
       delete row.cost_price;
       delete row.cost_total;
       delete row.markup_percent; // with the sale price it would give the purchase price away
+      delete row.markup_offset; // so would this, with the default percentage
     }
   }
   return data;

@@ -2,7 +2,7 @@
 import {
   GET, POST, PUT, html, $, num, moneyH, modal, formData, busy, toast, showError, debounce, qs, isAdmin,
   expiryBadge, empty, downloadCsv, readSpreadsheet, today, packOf, stockText, stripName, BOX, boxLabel,
-  markupPrice, defaultMarkup, priceMode, roundPrice, roundPriceInputs, priceRoundHint, priceStep,
+  markupPrice, defaultMarkup, priceMode, roundPrice, roundPriceInputs, priceRoundHint, priceStep, withOffset, offsetText,
 } from '../core.js';
 import { setHeader } from '../main.js';
 import { icon } from '../icons.js';
@@ -51,10 +51,14 @@ export async function openMedicineForm(med, onSaved) {
           <label class="check" style="align-self:end"><input type="checkbox" name="requires_prescription" ${m.requires_prescription ? 'checked' : ''}> يُصرف بوصفة طبية فقط</label>
           <label class="field"><span>طريقة التسعير</span><select name="price_mode">
             <option value="default" ${mode0 === 'default' ? 'selected' : ''}>${def0 == null ? 'النسبة العامة (غير محددة)' : `النسبة العامة (${num(def0)}%)`}</option>
-            <option value="custom" ${mode0 === 'custom' ? 'selected' : ''}>نسبة ربح خاصة بهذا الصنف</option>
-            <option value="manual" ${mode0 === 'manual' ? 'selected' : ''}>سعر يدوي</option></select></label>
+            <option value="offset" ${mode0 === 'offset' ? 'selected' : ''}>النسبة العامة مع فرق لهذا الصنف</option>
+            <option value="custom" ${mode0 === 'custom' ? 'selected' : ''}>نسبة ربح ثابتة خاصة بهذا الصنف</option>
+            <option value="manual" ${mode0 === 'manual' ? 'selected' : ''}>سعر يدوي ثابت (لا يتغير أبداً)</option></select></label>
           <label class="field" id="pct-field"><span>نسبة الربح %</span>
-            <input name="markup_percent" type="number" min="0" max="1000" step="any" value="${m.markup_percent ?? ''}"></label>
+            <input name="markup_percent" type="number" min="0" max="1000" step="any" value="${m.markup_percent != null ? round2(m.markup_percent) : ''}"></label>
+          <label class="field" id="off-field"><span>الفرق عن النسبة العامة (+ أو −)</span>
+            <input name="markup_offset" type="number" min="-1000" max="1000" step="any" dir="ltr" value="${m.markup_offset != null ? round2(m.markup_offset) : ''}">
+            <small class="hint">مثال: −5 تعني النسبة العامة ناقص 5. يتحرك مع النسبة العامة إذا تغيرت.</small></label>
         </div>
         <small class="hint" id="auto-hint"></small> <small class="hint">${priceRoundHint()}</small>
         ${!isNew && n0 === 1 && hasStock
@@ -95,25 +99,53 @@ export async function openMedicineForm(med, onSaved) {
       const converting = () => !!f.convert_stock && f.convert_stock.value === '1';
       // The strip price follows the box price until the admin types a strip price of their own.
       let stripTouched = n0 > 1 && m.sell_price !== roundPrice(m.pack_price / n0);
-      // Priced by a percentage with a purchase price: the sale prices are calculated and cannot be typed.
+      // Priced by a percentage with a purchase price: the sale prices are calculated from it. A price typed
+      // over them is kept, and the percentage it gives is remembered as a difference from the default one
+      // (fromPrice: saved with price_mode 'price', the server works out the exact difference).
       let autoOn = false;
+      let fromPrice = false;
+      // Percentages worked out from a typed price are stored unrounded and shown rounded: the box showing
+      // the stored value means that exact value, so the prices it gave do not move.
+      let pctExact = m.markup_percent ?? null;
+      let offExact = m.markup_offset ?? null;
+      const exactOr = (typed, exact) => (exact != null && Number(typed) === round2(exact) ? exact : Number(typed));
       const autoStrip = () => {
         const n = packN();
         if (autoOn) return;
         if (n > 1 && !stripTouched && Number(f.pack_price.value) > 0) f.sell_price.value = roundPrice(f.pack_price.value / n);
       };
-      const applyAuto = () => {
+      const percentNow = () => {
+        const mode = f.price_mode.value;
+        if (mode === 'manual') return null;
+        if (mode === 'custom') {
+          const typed = f.markup_percent.value.trim();
+          return typed === '' ? null : exactOr(typed, pctExact);
+        }
+        if (mode === 'offset') {
+          const typed = f.markup_offset.value.trim();
+          return typed === '' ? defaultMarkup() : withOffset(exactOr(typed, offExact));
+        }
+        return defaultMarkup();
+      };
+      // keepPrices: only show the mode and hint (the prices were just typed and are kept as they are).
+      const applyAuto = ({ keepPrices = false } = {}) => {
+        if (!keepPrices) fromPrice = false;
         const mode = f.price_mode.value;
         f.markup_percent.disabled = mode !== 'custom';
         $('#pct-field', r).classList.toggle('hidden', mode !== 'custom');
-        const typed = f.markup_percent.value.trim();
-        const pct = mode === 'manual' ? null : mode === 'custom' ? (typed === '' ? null : Number(typed)) : defaultMarkup();
+        f.markup_offset.disabled = mode !== 'offset';
+        $('#off-field', r).classList.toggle('hidden', mode !== 'offset');
+        const pct = percentNow();
         const n = packN();
         const cost = Number(f.cost.value) || 0; // per box when the medicine has boxes
         autoOn = pct != null && pct >= 0 && cost > 0;
-        f.sell_price.readOnly = f.pack_price.readOnly = autoOn;
         const hint = $('#auto-hint', r);
-        if (autoOn) {
+        if (fromPrice) {
+          const typedPct = round2(((n > 1 ? Number(f.pack_price.value) : Number(f.sell_price.value)) / cost - 1) * 100);
+          hint.textContent = `السعر الذي كتبته = سعر الشراء + ${num(typedPct)}%` +
+            (mode === 'offset' ? ` (النسبة العامة ${num(defaultMarkup())}% ${offsetText(offExact)})` : '') +
+            '. يُحفظ كما هو، وعند تغير سعر الشراء' + (mode === 'offset' ? ' أو النسبة العامة' : '') + ' يُحسب بهذه النسبة.';
+        } else if (autoOn) {
           if (n > 1) f.pack_price.value = markupPrice(cost, pct);
           f.sell_price.value = markupPrice(cost / n, pct);
           hint.textContent = `السعر يُحسب تلقائياً = سعر الشراء + ${num(pct)}% ${priceStep() ? `(مقرّب لأعلى إلى أقرب ${num(priceStep())})` : ""}، ويتغير وحده كلما تغير سعر الشراء.`;
@@ -168,10 +200,37 @@ export async function openMedicineForm(med, onSaved) {
       r.querySelectorAll('[name=convert_stock]').forEach((x) => x.addEventListener('change', () => (fromOld(), applyAuto())));
       f.price_mode.addEventListener('change', () => {
         if (f.price_mode.value === 'custom' && !f.markup_percent.value) f.markup_percent.value = defaultMarkup() ?? '';
+        if (f.price_mode.value === 'offset' && !f.markup_offset.value) f.markup_offset.value = 0;
         applyAuto();
       });
-      f.markup_percent.addEventListener('input', applyAuto);
-      f.cost.addEventListener('input', applyAuto);
+      f.markup_percent.addEventListener('input', () => applyAuto());
+      f.markup_offset.addEventListener('input', () => applyAuto());
+      f.cost.addEventListener('input', () => applyAuto());
+      // A price typed over a calculated one (once the box is left, after roundPriceInputs rounded it): keep it,
+      // and show the percentage it gives as a difference from the default one (or as the medicine's own
+      // percentage when there is no default). The box price sets it; a new box price moves the strip price.
+      r.addEventListener('change', (e) => {
+        const field = e.target.name;
+        if (!['sell_price', 'pack_price'].includes(field) || !autoOn) return;
+        const n = packN();
+        const cost = Number(f.cost.value) || 0;
+        const price = Number(n > 1 ? f.pack_price.value : f.sell_price.value);
+        if (!(cost > 0) || !(price > 0)) return;
+        const typedPct = (price / cost - 1) * 100;
+        if (n > 1 && field === 'pack_price') f.sell_price.value = markupPrice(cost / n, typedPct);
+        const def = defaultMarkup();
+        if (def != null) {
+          offExact = typedPct - def;
+          f.price_mode.value = 'offset';
+          f.markup_offset.value = round2(offExact);
+        } else {
+          pctExact = typedPct;
+          f.price_mode.value = 'custom';
+          f.markup_percent.value = round2(pctExact);
+        }
+        fromPrice = true;
+        applyAuto({ keepPrices: true });
+      });
       paint();
 
       $('#mf', r).addEventListener('submit', (e) => {
@@ -185,6 +244,7 @@ export async function openMedicineForm(med, onSaved) {
         else d.cost_price = cost;
         if (d.initial_quantity) d.initial_quantity = Number(d.initial_quantity) * n;
         d.convert_stock = converting();
+        if (fromPrice) d.price_mode = 'price'; // the server keeps the prices typed and works out the exact difference
         busy(e.submitter, async () => {
           const saved = isNew ? await POST('/api/medicines', d) : await PUT('/api/medicines/' + m.id, { ...d, active: m.active });
           toast('تم الحفظ');

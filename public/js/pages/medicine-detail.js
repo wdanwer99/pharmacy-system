@@ -1,7 +1,7 @@
 // One medicine: details, stock batches, adjustments, movement history.
 import {
   GET, POST, PUT, html, $, num, moneyH, modal, formData, busy, toast, confirmDialog, isAdmin,
-  expiryBadge, dateTime, today, empty, packOf, stockText, stripName, BOX, pricingLabel, markupOf, roundPrice, roundPriceInputs, priceRoundHint,
+  expiryBadge, dateTime, today, empty, packOf, stockText, stripName, BOX, pricingLabel, markupOf, defaultMarkup, roundPrice, roundPriceInputs, priceRoundHint,
 } from '../core.js';
 import { setHeader, refreshBadges } from '../main.js';
 import { openMedicineForm } from './medicines.js';
@@ -150,8 +150,10 @@ export default async function medicineDetail(root, [id]) {
       title: `تغيير سعر بيع "${m.name}"`,
       body: html`<form id="price-form">
         ${markupOf(m) != null && m.cost_price > 0
-          ? html`<div class="alert-box warn">هذا الصنف يُسعَّر تلقائياً (${pricingLabel(m)}). السعر الذي تكتبه هنا يبقى حتى يتغير سعر الشراء،
-              ثم يُحسب من جديد. لتثبيته اختر "سعر يدوي" من تعديل الدواء.</div>`
+          ? html`<div class="alert-box">هذا الصنف يُسعَّر تلقائياً (${pricingLabel(m)}). السعر الذي تكتبه يُحفظ كما هو،
+              وتُحسب منه نسبة ربح هذا الصنف${n > 1 ? ` (من سعر ال${BOX})` : ''} ${defaultMarkup() == null
+                ? 'وتُحفظ كنسبة ربح خاصة به، فعند تغير سعر الشراء يُحسب السعر بنفس النسبة.'
+                : 'وتُحفظ كفرق عن النسبة العامة، فعند تغير سعر الشراء أو النسبة العامة يُحسب السعر بنفس الفرق.'}</div>`
           : ''}
         ${n > 1
           ? html`<p class="muted">الحالي: ال${BOX} <b>${num(m.pack_price)}</b>، ال${stripName(m)} <b>${num(m.sell_price)}</b> — شراء ال${BOX}: ${num(m.cost_price * n)}.

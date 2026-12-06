@@ -209,3 +209,109 @@ test('undo the last price change of one medicine', async () => {
     s.close();
   }
 });
+
+test('a typed price keeps its difference from the default percentage, through purchases and percentage changes', async () => {
+  const s = await startServer();
+  try {
+    await s.admin('PUT', '/api/pricing/markup', { percent: 50 });
+    const med = await s.admin('POST', '/api/medicines', { name: 'فيتامين', cost_price: 1000 });
+    assert.equal(med.sell_price, 1500);
+
+    // Quick price change: the price stays as typed, and 1,400 = 40% is remembered as 50% - 10.
+    const typed = await s.admin('PUT', `/api/medicines/${med.id}/price`, { sell_price: 1400 });
+    assert.equal(typed.sell_price, 1400);
+    assert.equal(Math.round(typed.markup_offset * 100) / 100, -10);
+    assert.deepEqual([typed.markup_percent, typed.price_manual], [null, 0]);
+
+    // A new purchase price is priced with 40%, not the default 50%.
+    const added = await s.admin('POST', `/api/medicines/${med.id}/batches`, { quantity: 10, cost_price: 2000, expiry_date: v.today(300) });
+    assert.equal(added.sell_price, 2800);
+
+    // A new default percentage moves it with the same difference: 60% - 10 = 50%. The preview lists it apart.
+    const preview = await s.admin('GET', '/api/pricing/markup/preview?percent=60');
+    assert.deepEqual([preview.with_offset, preview.changed_offset, preview.changed_plain], [1, 1, 0]);
+    assert.equal(preview.offset_changes[0].sell_price, 3000);
+    assert.equal(Math.round(preview.offset_changes[0].percent), 50);
+    await s.admin('PUT', '/api/pricing/markup', { percent: 60 });
+    assert.equal((await s.admin('GET', `/api/medicines/${med.id}`)).sell_price, 3000);
+
+    // Never below the purchase price: 5% - 10 is 0%.
+    await s.admin('PUT', '/api/pricing/markup', { percent: 5 });
+    assert.equal((await s.admin('GET', `/api/medicines/${med.id}`)).sell_price, 2000);
+
+    // A medicine priced by hand is not touched by a typed price.
+    const fixed = await s.admin('POST', '/api/medicines', { name: 'أنسولين', cost_price: 1000, sell_price: 5000, price_mode: 'manual' });
+    const fixed2 = await s.admin('PUT', `/api/medicines/${fixed.id}/price`, { sell_price: 6000 });
+    assert.deepEqual([fixed2.sell_price, fixed2.price_manual, fixed2.markup_offset], [6000, 1, null]);
+
+    // Pharmacists do not see the difference (with the sale price it gives the purchase price away).
+    assert.equal('markup_offset' in (await s.call('ph', 'GET', `/api/medicines/${med.id}`)).data, false);
+  } finally {
+    s.close();
+  }
+});
+
+test('box and strip: the box price sets the percentage, a new box price alone moves the strip price with it', async () => {
+  const s = await startServer();
+  try {
+    await s.admin('PUT', '/api/pricing/markup', { percent: 50 });
+    const med = await s.admin('POST', '/api/medicines', { name: 'أموكسيل', pack_size: 4, pack_cost_price: 4000 });
+    assert.deepEqual([med.pack_price, med.sell_price], [6000, 1500]);
+
+    const box = await s.admin('PUT', `/api/medicines/${med.id}/price`, { pack_price: 6400 }); // 60%
+    assert.deepEqual([box.pack_price, box.sell_price], [6400, 1600]);
+    assert.equal(Math.round(box.markup_offset * 100) / 100, 10);
+
+    // A strip price alone is kept as typed; the percentage still comes from the box price.
+    const strip = await s.admin('PUT', `/api/medicines/${med.id}/price`, { sell_price: 1900 });
+    assert.deepEqual([strip.pack_price, strip.sell_price], [6400, 1900]);
+    assert.equal(Math.round(strip.markup_offset * 100) / 100, 10);
+  } finally {
+    s.close();
+  }
+});
+
+test('edit form: typed prices (price_mode "price") and a difference sent back as shown keep the exact prices', async () => {
+  const s = await startServer();
+  try {
+    s.db.prepare("UPDATE settings SET value = '1000' WHERE key = 'price_round_to'").run();
+    await s.admin('PUT', '/api/pricing/markup', { percent: 56 });
+    const med = await s.admin('POST', '/api/medicines', { name: 'أولفيتامين', pack_size: 3, pack_cost_price: 17860 });
+    assert.deepEqual([med.pack_price, med.sell_price], [28000, 10000]);
+
+    const body = { name: med.name, pack_size: 3, pack_cost_price: 17860, price_mode: 'price', pack_price: 27000, sell_price: 9000 };
+    const saved = await s.admin('PUT', `/api/medicines/${med.id}`, body);
+    assert.deepEqual([saved.pack_price, saved.sell_price, saved.price_manual], [27000, 9000, 0]);
+    const shown = Math.round(saved.markup_offset * 100) / 100;
+    assert.equal(shown, -4.82);
+
+    // Saving the form again with the difference as the form shows it (rounded) changes nothing.
+    const again = await s.admin('PUT', `/api/medicines/${med.id}`, { ...body, price_mode: 'offset', markup_offset: shown });
+    assert.deepEqual([again.pack_price, again.sell_price, again.markup_offset], [27000, 9000, saved.markup_offset]);
+
+    // A difference typed in the form prices it from the purchase price: 56% + 4 = 60%.
+    const set = await s.admin('PUT', `/api/medicines/${med.id}`, { ...body, price_mode: 'offset', markup_offset: 4 });
+    assert.deepEqual([set.pack_price, set.sell_price], [29000, 10000]);
+    // Back to the default percentage.
+    const plain = await s.admin('PUT', `/api/medicines/${med.id}`, { ...body, price_mode: 'default' });
+    assert.deepEqual([plain.pack_price, plain.markup_offset], [28000, null]);
+  } finally {
+    s.close();
+  }
+});
+
+test('undoing a typed price puts back the price and how the medicine was priced', async () => {
+  const s = await startServer();
+  try {
+    await s.admin('PUT', '/api/pricing/markup', { percent: 50 });
+    const med = await s.admin('POST', '/api/medicines', { name: 'زنك', cost_price: 1000 });
+    await s.admin('PUT', `/api/medicines/${med.id}/price`, { sell_price: 1400 });
+    const back = await s.admin('POST', `/api/medicines/${med.id}/price/undo`);
+    assert.deepEqual([back.sell_price, back.markup_offset, back.price_manual], [1500, null, 0]);
+    // It follows the default percentage again.
+    await s.admin('PUT', '/api/pricing/markup', { percent: 30 });
+    assert.equal((await s.admin('GET', `/api/medicines/${med.id}`)).sell_price, 1300);
+  } finally {
+    s.close();
+  }
+});

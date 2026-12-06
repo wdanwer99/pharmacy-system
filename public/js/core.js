@@ -154,20 +154,37 @@ export function defaultMarkup() {
   const v = state.settings.default_markup_percent;
   return v == null || String(v).trim() === '' ? null : Number(v);
 }
-/** How a medicine is priced: 'default', 'custom' or 'manual'. */
-export const priceMode = (m) => (m?.price_manual ? 'manual' : m?.markup_percent != null ? 'custom' : 'default');
+/**
+ * How a medicine is priced: 'default' (the default percentage), 'offset' (the default with a difference,
+ * markup_offset), 'custom' (its own fixed percentage) or 'manual'. Keep in sync with server/pricing.js.
+ */
+export const priceMode = (m) =>
+  m?.price_manual ? 'manual' : m?.markup_percent != null ? 'custom' : m?.markup_offset != null ? 'offset' : 'default';
+/** The default percentage with a difference: never below 0%, null without a default percentage. */
+export function withOffset(offset) {
+  const d = defaultMarkup();
+  return d == null ? null : Math.max(0, d + Number(offset || 0));
+}
 /** The percentage that prices a medicine, or null when its price is typed by hand. */
 export function markupOf(m) {
   const mode = priceMode(m);
-  return mode === 'manual' ? null : mode === 'custom' ? m.markup_percent : defaultMarkup();
+  if (mode === 'manual') return null;
+  if (mode === 'custom') return m.markup_percent;
+  return mode === 'offset' ? withOffset(m.markup_offset) : defaultMarkup();
 }
+/** A difference from the default percentage as text: "+4.5" or "−4.82". */
+export const offsetText = (o) => `${Number(o) < 0 ? '−' : '+'}${num(Math.abs(Math.round(Number(o) * 100) / 100))}`;
 /** Short description of how a medicine is priced, for the admin. */
 export function pricingLabel(m) {
   const mode = priceMode(m);
   if (mode === 'manual') return 'سعر يدوي';
-  if (mode === 'custom') return `نسبة ربح خاصة ${num(m.markup_percent)}%`;
+  if (mode === 'custom') return `نسبة ربح خاصة ${num(Math.round(m.markup_percent * 100) / 100)}%`;
   const d = defaultMarkup();
-  return d == null ? 'سعر يدوي (لا توجد نسبة عامة)' : `النسبة العامة ${num(d)}%`;
+  if (d == null) return 'سعر يدوي (لا توجد نسبة عامة)';
+  if (mode === 'offset') {
+    return `النسبة العامة ${num(d)}% ${offsetText(m.markup_offset)} = ${num(Math.round(withOffset(m.markup_offset) * 100) / 100)}%`;
+  }
+  return `النسبة العامة ${num(d)}%`;
 }
 
 // ---------- Boxes and strips ----------

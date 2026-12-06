@@ -1,4 +1,4 @@
-import { GET, POST, PUT, html, $, busy, toast, formData, state, dateTime, num, qs, confirmDialog } from '../core.js';
+import { GET, POST, PUT, html, $, busy, toast, formData, state, dateTime, num, qs, confirmDialog, offsetText } from '../core.js';
 import { setHeader, NAV, hiddenPages } from '../main.js';
 import { printReceipt } from '../receipt.js';
 import { icon } from '../icons.js';
@@ -110,12 +110,22 @@ export default async function settings(root) {
         const p = await GET('/api/pricing/markup/preview' + qs({ percent }));
         const price = (c) => (c.pack_size > 1 ? [c.old_pack_price, c.pack_price] : [c.old_sell_price, c.sell_price]);
         const lines = p.changes.slice(0, 8).map((c) => `• ${c.name}: ${num(price(c)[0])} ← ${num(price(c)[1])}`);
+        // Medicines priced by hand with a difference from the default percentage move with it, keeping the difference.
+        const pct = (x) => num(Math.round(x * 100) / 100);
+        const offLines = p.offset_changes.slice(0, 8).map((c) =>
+          `• ${c.name} (${num(p.percent)}% ${offsetText(c.offset)} = ${pct(c.percent)}%): ${num(price(c)[0])} ← ${num(price(c)[1])}`);
         message = [
-          `سيتغير سعر ${num(p.changed)} صنف (من ${num(p.following)} صنف يتبع النسبة العامة) إلى سعر الشراء + ${num(p.percent)}%.`,
+          `سيتغير سعر ${num(p.changed_plain)} صنف (من ${num(p.following)} صنف يتبع النسبة العامة) إلى سعر الشراء + ${num(p.percent)}%.`,
           ...lines,
-          p.changed > lines.length ? `... و${num(p.changed - lines.length)} صنف آخر` : '',
-          p.no_cost ? `${num(p.no_cost)} صنف بدون سعر شراء — يبقى سعره كما هو.` : '',
-          p.own_percent || p.manual ? `لا تتأثر: ${num(p.own_percent)} صنف بنسبة خاصة، ${num(p.manual)} صنف بسعر يدوي.` : '',
+          p.changed_plain > lines.length ? `... و${num(p.changed_plain - lines.length)} صنف آخر` : '',
+          p.with_offset
+            ? `\nأصناف كتبت سعرها يدوياً (${num(p.with_offset)} صنف): تبقى بنفس الفرق عن النسبة العامة، فيتغير سعر ${num(p.changed_offset)} منها` +
+              ' (لا تقل النسبة عن 0%):'
+            : '',
+          ...offLines,
+          p.changed_offset > offLines.length ? `... و${num(p.changed_offset - offLines.length)} صنف آخر` : '',
+          p.no_cost ? `\n${num(p.no_cost)} صنف بدون سعر شراء — يبقى سعره كما هو.` : '',
+          p.own_percent || p.manual ? `لا تتأثر: ${num(p.own_percent)} صنف بنسبة ثابتة خاصة، ${num(p.manual)} صنف بسعر يدوي ثابت.` : '',
           'تُؤخذ نسخة احتياطية قبل التغيير.',
         ].filter(Boolean).join('\n');
       }

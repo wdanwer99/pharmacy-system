@@ -1,7 +1,9 @@
 'use strict';
 // Sale prices from the purchase price plus a profit percentage (markup), and the rounding of every sale price.
 // The admin sets one default percentage for all medicines (setting default_markup_percent, empty = off);
-// a medicine can have its own percentage (medicines.markup_percent) or be priced by hand (medicines.price_manual).
+// a medicine can have its own fixed percentage (medicines.markup_percent), follow the default with a difference
+// (medicines.markup_offset: default 56% with -4.8 = 51.2%, never below 0%) or be priced by hand (medicines.price_manual).
+// A sale price typed by the admin is remembered as such a difference (see pricingFromPrice).
 // Whenever a medicine's purchase price changes, its sale prices are recalculated from it.
 
 // Every sale price (box or strip, calculated or typed) is rounded UP to the next step: 1,200 -> 2,000.
@@ -40,10 +42,36 @@ function defaultMarkup(db) {
   return value == null || String(value).trim() === '' ? null : Number(value);
 }
 
-/** The percentage that prices this medicine, or null when its prices are set by hand. */
+/** The percentage that prices this medicine, or null when its prices are set by hand. fallback = the default percentage. */
 function effectiveMarkup(med, fallback) {
   if (med.price_manual) return null;
-  return med.markup_percent ?? fallback;
+  if (med.markup_percent != null) return med.markup_percent;
+  if (fallback == null) return null;
+  return med.markup_offset != null ? Math.max(0, fallback + med.markup_offset) : fallback;
+}
+
+/**
+ * The profit percentage a sale price gives over the purchase price: from the box price for a medicine with
+ * boxes, otherwise from the sale price. null without a purchase price or a price.
+ */
+function percentFromPrice({ cost_price, pack_size, sell_price, pack_price }) {
+  const n = pack_size > 1 ? pack_size : 1;
+  const price = n > 1 ? pack_price : sell_price;
+  if (!(cost_price > 0) || !(price > 0)) return null;
+  return (price / (cost_price * n) - 1) * 100;
+}
+
+/**
+ * How a sale price typed by the admin is remembered, so it is calculated again from the purchase price later:
+ * its difference from the default percentage ({ markup_offset }), or its own percentage when there is no default.
+ * Kept unrounded, so recalculating gives back exactly the typed price. null when it cannot be worked out.
+ */
+function pricingFromPrice(med, defaultPercent) {
+  const percent = percentFromPrice(med);
+  if (percent == null) return null;
+  return defaultPercent == null
+    ? { markup_percent: percent, markup_offset: null, price_manual: 0 }
+    : { markup_percent: null, markup_offset: percent - defaultPercent, price_manual: 0 };
 }
 
 /**
@@ -61,4 +89,5 @@ function autoPrices({ cost_price, pack_size }, percent, step = ROUND_TO) {
 
 module.exports = {
   ROUND_TO, STEP_SETTING, MAX_MARKUP, SETTING, roundPrice, priceStep, markupPrice, defaultMarkup, effectiveMarkup, autoPrices,
+  percentFromPrice, pricingFromPrice,
 };

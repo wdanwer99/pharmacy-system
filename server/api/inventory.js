@@ -66,23 +66,51 @@ function readPercent(value) {
   return p;
 }
 
+/** A difference from the default percentage (may be negative): null when empty. */
+function readOffset(value) {
+  if (blank(value)) return null;
+  const n = Number(String(value).replace(/,/g, ''));
+  if (!Number.isFinite(n) || Math.abs(n) > pricing.MAX_MARKUP) throw bad('قيمة الفرق عن النسبة العامة غير صحيحة');
+  return Math.round(n * 100) / 100;
+}
+
 /**
- * How a medicine is priced, from price_mode: 'default' (the default percentage), 'custom' (its own
- * markup_percent) or 'manual' (prices typed by hand). No price_mode keeps what the medicine had.
+ * A percentage worked out from a typed price is stored unrounded, and the form shows it rounded: sending back
+ * the rounded value keeps the exact one, so the prices it gave do not move.
  */
+const sameAsShown = (sent, stored) => (stored != null && Math.abs(sent - stored) < 0.0051 ? stored : sent);
+
+/**
+ * How a medicine is priced, from price_mode: 'default' (the default percentage), 'offset' (the default with a
+ * difference, markup_offset), 'custom' (its own fixed markup_percent), 'manual' (prices typed by hand, never
+ * recalculated) or 'price' (the prices typed set the difference, see readPricedMedicine).
+ * No price_mode keeps what the medicine had.
+ */
+const FROM_PRICE = 'price';
 function readPricing(body, existing = {}) {
   switch (body.price_mode ?? '') {
     case '':
-      return { markup_percent: existing.markup_percent ?? null, price_manual: existing.price_manual ? 1 : 0 };
+      return {
+        markup_percent: existing.markup_percent ?? null,
+        markup_offset: existing.markup_offset ?? null,
+        price_manual: existing.price_manual ? 1 : 0,
+      };
     case 'default':
-      return { markup_percent: null, price_manual: 0 };
+      return { markup_percent: null, markup_offset: null, price_manual: 0 };
     case 'manual':
-      return { markup_percent: null, price_manual: 1 };
+      return { markup_percent: null, markup_offset: null, price_manual: 1 };
     case 'custom': {
       const markup_percent = readPercent(body.markup_percent);
       if (markup_percent == null) throw bad('أدخل نسبة الربح لهذا الصنف');
-      return { markup_percent, price_manual: 0 };
+      return { markup_percent: sameAsShown(markup_percent, existing.markup_percent), markup_offset: null, price_manual: 0 };
     }
+    case 'offset': {
+      const markup_offset = readOffset(body.markup_offset);
+      if (markup_offset == null) throw bad('أدخل الفرق عن النسبة العامة لهذا الصنف');
+      return { markup_percent: null, markup_offset: sameAsShown(markup_offset, existing.markup_offset), price_manual: 0 };
+    }
+    case FROM_PRICE:
+      return FROM_PRICE;
     default:
       throw bad('طريقة التسعير غير صحيحة');
   }
@@ -98,9 +126,16 @@ function register(router, { db, config = {} }) {
   /**
    * Medicine fields and pricing mode from the add/edit form. A medicine priced by a percentage that has a
    * purchase price gets its sale prices from it (the prices sent are ignored); otherwise they are required.
+   * price_mode 'price': the prices typed are kept, and the percentage they give (from the box price for a
+   * medicine with boxes) is remembered as a difference from the default one, to price it again later.
    */
   function readPricedMedicine(body, existing = {}) {
-    const mode = readPricing(body, existing);
+    let mode = readPricing(body, existing);
+    if (mode === FROM_PRICE) {
+      const m = readMedicine(body, existing, { step: step() });
+      mode = pricing.pricingFromPrice(m, pricing.defaultMarkup(db)) || { markup_percent: null, markup_offset: null, price_manual: 0 };
+      return { m, mode };
+    }
     const m = readMedicine(body, existing, { priceRequired: false, step: step() });
     const auto = pricing.autoPrices(m, pricing.effectiveMarkup(mode, pricing.defaultMarkup(db)), step());
     if (auto) Object.assign(m, auto);
@@ -122,23 +157,32 @@ function register(router, { db, config = {} }) {
     return true;
   }
 
+  // How a medicine is priced (see readPricing): kept with a price change that also changed it, so undo puts it back.
+  const pricingOf = (m) => ({
+    markup_percent: m.markup_percent ?? null, markup_offset: m.markup_offset ?? null, price_manual: m.price_manual ? 1 : 0,
+  });
+  const samePricing = (a, b) => JSON.stringify(pricingOf(a)) === JSON.stringify(pricingOf(b));
+
   /**
    * Record a change of the strip price or box price in the medicine's price history (no-op when neither changed).
-   * before/after: { sell_price, pack_price, pack_size }.
+   * before/after: { sell_price, pack_price, pack_size }. newPricing: how the medicine is priced after the
+   * change, when the change may set it (the medicine's pricing before it is then kept, for undo).
    */
-  function logPriceChange(medicineId, before, after, userId, batchId = null) {
+  function logPriceChange(medicineId, before, after, userId, batchId = null, newPricing = null) {
     const oldPack = packSize(before) > 1 ? before.pack_price : null;
     const newPack = packSize(after) > 1 ? after.pack_price : null;
     if (Number(before.sell_price) === Number(after.sell_price) && oldPack === newPack) return;
+    const oldPricing = newPricing && !samePricing(before, newPricing) ? JSON.stringify(pricingOf(before)) : null;
     db.prepare(
-      `INSERT INTO price_changes (medicine_id, old_price, new_price, old_pack_price, new_pack_price, user_id, batch_id)
-       VALUES (?,?,?,?,?,?,?)`
-    ).run(medicineId, before.sell_price, after.sell_price, oldPack, newPack, userId, batchId);
+      `INSERT INTO price_changes (medicine_id, old_price, new_price, old_pack_price, new_pack_price, user_id, batch_id, old_pricing)
+       VALUES (?,?,?,?,?,?,?,?)`
+    ).run(medicineId, before.sell_price, after.sell_price, oldPack, newPack, userId, batchId, oldPricing);
   }
 
   /**
-   * Put back the prices a price_changes row replaced, logged as a new change. Returns false (and changes
-   * nothing) when the medicine's prices are no longer the ones that change set, or its boxes changed since.
+   * Put back the prices a price_changes row replaced, and how the medicine was priced if that change set it,
+   * logged as a new change. Returns false (and changes nothing) when the medicine's prices are no longer the
+   * ones that change set, or its boxes changed since.
    */
   function revertPriceChange(pc, userId) {
     const med = db.prepare('SELECT * FROM medicines WHERE id = ?').get(pc.medicine_id);
@@ -148,7 +192,12 @@ function register(router, { db, config = {} }) {
     if (med.sell_price !== pc.new_price || (hasBoxes && med.pack_price !== pc.new_pack_price)) return false;
     const after = { sell_price: pc.old_price, pack_price: hasBoxes ? pc.old_pack_price : med.pack_price, pack_size: med.pack_size };
     db.prepare('UPDATE medicines SET sell_price = ?, pack_price = ? WHERE id = ?').run(after.sell_price, after.pack_price, med.id);
-    logPriceChange(med.id, med, after, userId);
+    const pricingBack = pc.old_pricing ? pricingOf(JSON.parse(pc.old_pricing)) : null;
+    if (pricingBack) {
+      db.prepare('UPDATE medicines SET markup_percent = :markup_percent, markup_offset = :markup_offset, price_manual = :price_manual WHERE id = :id')
+        .run({ ...pricingBack, id: med.id });
+    }
+    logPriceChange(med.id, med, after, userId, null, pricingBack);
     return true;
   }
 
@@ -174,7 +223,7 @@ function register(router, { db, config = {} }) {
   }
 
   /** The prices of a medicine that was sold by the box only, as strip and box prices (for the price history). */
-  const asBoxPrices = (existing, n) => ({ sell_price: v.round2(existing.sell_price / n), pack_price: existing.sell_price, pack_size: n });
+  const asBoxPrices = (existing, n) => ({ ...existing, sell_price: v.round2(existing.sell_price / n), pack_price: existing.sell_price, pack_size: n });
 
   function checkBarcode(barcode, exceptId = 0) {
     if (!barcode) return;
@@ -301,9 +350,9 @@ function register(router, { db, config = {} }) {
       const r = db
         .prepare(
           `INSERT INTO medicines (name, generic_name, barcode, category, form, unit, manufacturer, sell_price, cost_price,
-            pack_size, pack_price, min_stock, requires_prescription, shelf, markup_percent, price_manual)
+            pack_size, pack_price, min_stock, requires_prescription, shelf, markup_percent, markup_offset, price_manual)
            VALUES (:name,:generic_name,:barcode,:category,:form,:unit,:manufacturer,:sell_price,:cost_price,
-            :pack_size,:pack_price,:min_stock,:requires_prescription,:shelf,:markup_percent,:price_manual)`
+            :pack_size,:pack_price,:min_stock,:requires_prescription,:shelf,:markup_percent,:markup_offset,:price_manual)`
         )
         .run({ ...m, ...mode });
       const id = Number(r.lastInsertRowid);
@@ -340,9 +389,9 @@ function register(router, { db, config = {} }) {
         `UPDATE medicines SET name=:name, generic_name=:generic_name, barcode=:barcode, category=:category, form=:form,
           unit=:unit, manufacturer=:manufacturer, sell_price=:sell_price, cost_price=:cost_price, pack_size=:pack_size,
           pack_price=:pack_price, min_stock=:min_stock, requires_prescription=:requires_prescription, shelf=:shelf,
-          active=:active, markup_percent=:markup_percent, price_manual=:price_manual WHERE id=:id`
+          active=:active, markup_percent=:markup_percent, markup_offset=:markup_offset, price_manual=:price_manual WHERE id=:id`
       ).run({ ...m, ...mode });
-      logPriceChange(existing.id, convert ? asBoxPrices(existing, m.pack_size) : existing, m, user.id);
+      logPriceChange(existing.id, convert ? asBoxPrices(existing, m.pack_size) : existing, m, user.id, null, mode);
     });
     return getMedicine(existing.id);
   });
@@ -403,32 +452,42 @@ function register(router, { db, config = {} }) {
   });
 
   // ---- Default profit percentage ----
-  // Medicines that follow it (no percentage of their own, not priced by hand) and would get new prices with it.
+  // Medicines that follow it (no fixed percentage of their own, not priced by hand) and would get new prices
+  // with it: those on the default percentage, and those on the default with a difference (offset: the
+  // difference, percent: the percentage they get).
   function markupPlan(percent) {
     const rows = db.prepare('SELECT * FROM medicines WHERE markup_percent IS NULL AND price_manual = 0 ORDER BY name').all();
     const changes = [];
     let no_cost = 0;
     for (const med of rows) {
-      const auto = pricing.autoPrices(med, percent, step());
+      const own = pricing.effectiveMarkup(med, percent);
+      const auto = pricing.autoPrices(med, own, step());
       if (!auto) {
         no_cost++;
         continue;
       }
       if (auto.sell_price === med.sell_price && (packSize(med) === 1 || auto.pack_price === med.pack_price)) continue;
       changes.push({ id: med.id, name: med.name, pack_size: packSize(med), old_sell_price: med.sell_price,
-        old_pack_price: med.pack_price, ...auto });
+        old_pack_price: med.pack_price, ...auto, offset: med.markup_offset, percent: own });
     }
     const own = db.prepare('SELECT COUNT(*) AS n FROM medicines WHERE markup_percent IS NOT NULL AND price_manual = 0').get().n;
     const manual = db.prepare('SELECT COUNT(*) AS n FROM medicines WHERE price_manual = 1').get().n;
-    return { changes, following: rows.length, no_cost, own_percent: own, manual };
+    const with_offset = rows.filter((r) => r.markup_offset != null).length;
+    return { changes, following: rows.length - with_offset, with_offset, no_cost, own_percent: own, manual };
   }
 
-  // What setting the default percentage would change, before it is saved (?percent=25).
+  // What setting the default percentage would change, before it is saved (?percent=25). The first 20 changes
+  // of each kind: medicines on the default percentage (changes) and on it with a difference (offset_changes).
   router.get('/api/pricing/markup/preview', 'admin', ({ query }) => {
     const percent = readPercent(query.percent);
     if (percent == null) throw bad('أدخل نسبة الربح');
     const plan = markupPlan(percent);
-    return { percent, ...plan, changed: plan.changes.length, changes: plan.changes.slice(0, 20) };
+    const plain = plan.changes.filter((c) => c.offset == null);
+    const offset = plan.changes.filter((c) => c.offset != null);
+    return {
+      percent, ...plan, changed: plan.changes.length, changed_plain: plain.length, changed_offset: offset.length,
+      changes: plain.slice(0, 20), offset_changes: offset.slice(0, 20),
+    };
   });
 
   // Set the default percentage (empty = off, prices stay as they are) and reprice every medicine that
@@ -506,7 +565,12 @@ function register(router, { db, config = {} }) {
 
   // Quick price change from the medicines list or the medicine page, takes effect on the next sale.
   // sell_price is the strip price (the only price of a medicine without boxes), pack_price the box price.
-  // A new box price alone also moves a strip price that was box ÷ strips.
+  // A medicine priced by a percentage (the default one, a difference from it, or its own) with a purchase
+  // price keeps the price typed, and remembers the
+  // percentage it gives (from the box price for a medicine with boxes) as a difference from the default
+  // percentage, so the next purchase price or default percentage prices it the same way. A new box price
+  // alone then moves the strip price with that percentage. Otherwise a new box price alone moves a strip
+  // price that was box ÷ strips. A medicine priced by hand stays priced by hand.
   router.put('/api/medicines/:id/price', 'admin', ({ params, body, user }) => {
     const existing = db.prepare('SELECT * FROM medicines WHERE id = ?').get(Number(params.id));
     if (!existing) throw notFound('الدواء غير موجود');
@@ -519,13 +583,24 @@ function register(router, { db, config = {} }) {
     if (!blank(body.sell_price)) {
       sell_price = roundPrice(v.money(body.sell_price, n > 1 ? 'سعر الشريط' : 'سعر البيع'));
       if (!(sell_price > 0)) throw bad(`${n > 1 ? 'سعر الشريط' : 'سعر البيع'} يجب أن يكون أكبر من صفر`);
-    } else if (!(existing.sell_price > 0) || existing.sell_price === roundPrice(existing.pack_price / n)) {
-      sell_price = roundPrice(pack_price / n);
+    }
+    const general = pricing.defaultMarkup(db);
+    // Only a medicine priced by a percentage now: without a default percentage, one with no percentage of its
+    // own simply keeps the price typed, as before.
+    const byPercent = !existing.price_manual && (general != null || existing.markup_percent != null);
+    const mode = byPercent ? pricing.pricingFromPrice({ ...existing, sell_price, pack_price }, general) : null;
+    if (blank(body.sell_price)) {
+      if (mode) sell_price = pricing.markupPrice(existing.cost_price, pricing.percentFromPrice({ ...existing, pack_price }), step());
+      else if (!(existing.sell_price > 0) || existing.sell_price === roundPrice(existing.pack_price / n)) sell_price = roundPrice(pack_price / n);
     }
     const after = { sell_price, pack_price, pack_size: n };
     transaction(db, () => {
       db.prepare('UPDATE medicines SET sell_price = ?, pack_price = ? WHERE id = ?').run(sell_price, pack_price, existing.id);
-      logPriceChange(existing.id, existing, after, user.id);
+      if (mode) {
+        db.prepare('UPDATE medicines SET markup_percent = :markup_percent, markup_offset = :markup_offset, price_manual = :price_manual WHERE id = :id')
+          .run({ ...mode, id: existing.id });
+      }
+      logPriceChange(existing.id, existing, after, user.id, null, mode);
     });
     return getMedicine(existing.id);
   });
