@@ -187,3 +187,42 @@ test('stock count with no unexpired batch: adding stock needs an expiry date and
     s.close();
   }
 });
+
+test('import dry run: reviews every row, saves nothing', async () => {
+  const s = await startServer();
+  try {
+    await s.call('admin', 'POST', '/api/medicines/import', {
+      rows: [{ name: 'Panadol', barcode: '111', sell_price: 1000, cost_price: 600, quantity: 5, expiry_date: v.today(300) }],
+    });
+    const count = () => s.db.prepare('SELECT (SELECT COUNT(*) FROM medicines) AS m, (SELECT COUNT(*) FROM batches) AS b').get();
+    const before = count();
+    const res = await s.call('admin', 'POST', '/api/medicines/import', {
+      dry_run: true,
+      rows: [
+        { name: 'Panadol', barcode: '111', sell_price: 1200, quantity: 3, expiry_date: v.today(200) },
+        { name: 'Amoxil', sell_price: '', quantity: 2 },
+        { name: '', barcode: '222' },
+      ],
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.data.dry_run, true);
+    assert.deepEqual([res.data.created, res.data.updated, res.data.errors], [1, 1, 1]);
+    const [upd, add, bad] = res.data.review;
+    assert.equal(upd.action, 'update');
+    assert.deepEqual([upd.before.price, upd.after.price, upd.before.stock, upd.quantity], [1000, 1200, 5, 3]);
+    assert.equal(upd.after.cost, 600); // empty cost keeps the current one
+    assert.equal(add.action, 'new');
+    assert.equal(add.before, null);
+    assert.ok(add.no_price && add.placeholder_expiry);
+    assert.equal(bad.index, 2);
+    assert.ok(bad.error);
+    // Nothing was saved, and the price is unchanged.
+    assert.deepEqual(count(), before);
+    assert.equal(s.db.prepare("SELECT sell_price FROM medicines WHERE barcode = '111'").get().sell_price, 1000);
+    // The real import still refuses a file with errors.
+    const real = await s.call('admin', 'POST', '/api/medicines/import', { rows: [{ name: '' }] });
+    assert.equal(real.status, 400);
+  } finally {
+    s.close();
+  }
+});

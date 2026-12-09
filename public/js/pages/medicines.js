@@ -415,28 +415,299 @@ function importDialog(onDone) {
           $('#preview', r).innerHTML = html`<div class="alert-box">الملف فارغ أو لا يحتوي على أصناف</div>`;
           return;
         }
-        $('#preview', r).innerHTML = html`<div class="alert-box">تم قراءة <b>${data.length}</b> صنف. أول 5 أصناف:</div>
-          <div class="table-wrap"><table class="tbl"><thead><tr><th>الاسم</th><th>الباركود</th><th>سعر البيع</th><th>الكمية</th><th>الانتهاء</th></tr></thead>
-          <tbody>${data.slice(0, 5).map((d) => html`<tr><td>${d.name}</td><td dir="ltr">${d.barcode}</td><td>${d.sell_price}</td><td>${d.quantity}</td><td>${d.expiry_date}</td></tr>`)}</tbody></table></div>
-          <button class="btn primary" id="do-import" style="margin-top:12px">استيراد ${data.length} صنف</button>`;
-        $('#do-import', r).addEventListener('click', (ev) =>
-          busy(ev.target, async () => {
-            // "Without quantities": the stock will come from a purchase order made from the same file.
-            const rows = $('#no-qty', r).checked ? data.map((d) => ({ ...d, quantity: '', expiry_date: '' })) : data;
-            const res = await POST('/api/medicines/import', { rows });
-            const notes = [
-              res.no_price ? `${res.no_price} صنف بدون سعر بيع (لن يُباع حتى تحدد سعره)` : '',
-              res.placeholder_expiry ? `${res.placeholder_expiry} رصيد بتاريخ انتهاء مؤقت (${today(365)}) يجب تصحيحه` : '',
-              res.converted ? `${res.converted} صنف تحوّل مخزونه من علب إلى شرائط` : '',
-            ].filter(Boolean);
-            toast([`تم: ${res.created} جديد، ${res.updated} محدث، ${res.stocked} رصيد مضاف`, ...notes].join('\n'), notes.length ? 'warn' : undefined);
-            close();
-            onDone();
-          })
-        );
+        importReview(r, data, () => {
+          close();
+          onDone();
+        });
       });
     },
   });
+}
+
+/**
+ * The review step of the import: every medicine of the file in one editable table. The server runs the import
+ * without saving (dry_run) and says for each row whether it adds a new medicine or updates one (with the old
+ * prices and current stock), or what is wrong with it. The admin fixes cells or leaves rows out; the import
+ * button stays off until every row that is kept is valid.
+ */
+function importReview(r, file, onImported) {
+  const PAGE = 100;
+  const data = file.map((d) => ({ ...d, _on: true }));
+  let review = new Map(); // row index in `data` -> review line from the server
+  let totals = null;
+  let checking = false, stale = true, failed = null, seq = 0;
+  let filter = 'all', page = 0, search = '';
+
+  // Choosing another file starts a new review: drop the listeners the last one put outside #preview.
+  r._importReview?.abort();
+  const live = new AbortController();
+  r._importReview = live;
+  r.style.maxWidth = 'min(1500px, 96vw)';
+  $('#preview', r).innerHTML = html`
+    <div class="alert-box" id="rv-summary" role="status"></div>
+    <div class="btn-row" style="margin:10px 0;flex-wrap:wrap;gap:8px">
+      <div class="tabs" id="rv-tabs" style="margin:0;flex:1"></div>
+      <input id="rv-search" placeholder="بحث بالاسم أو الباركود…" style="max-width:220px">
+    </div>
+    <div class="btn-row" style="margin-bottom:8px;gap:8px">
+      <button class="btn" type="button" id="rv-all">تحديد الكل</button>
+      <button class="btn" type="button" id="rv-drop-errors">استبعاد الأصناف التي فيها أخطاء</button>
+      <span class="muted"><small>عدّل أي خانة مباشرة، أو ألغِ تحديد الصنف لاستبعاده من الاستيراد.</small></span>
+    </div>
+    <div class="table-wrap card" style="max-height:60vh;overflow:auto"><table class="tbl" id="rv-table"></table></div>
+    <div class="btn-row" style="margin-top:12px;align-items:center;gap:12px">
+      <button class="btn primary" type="button" id="rv-import"></button>
+      <span id="rv-pages"></span>
+    </div>`;
+  const table = $('#rv-table', r);
+
+  const toHtml = (h) => html`${h}`.s;
+  const isOn = (i) => data[i]._on;
+  const lineOf = (i) => review.get(i);
+  const matches = (i) => {
+    const d = data[i], line = lineOf(i);
+    if (search && !`${d.name} ${d.barcode} ${d.generic_name}`.toLowerCase().includes(search)) return false;
+    if (filter === 'off') return !isOn(i);
+    if (!isOn(i)) return filter === 'all';
+    if (filter === 'error') return !!line?.error;
+    if (filter === 'warn') return !!(line && (line.no_price || line.placeholder_expiry || line.converted));
+    if (filter === 'new' || filter === 'update') return line?.action === filter;
+    return true;
+  };
+  const visible = () => data.map((_, i) => i).filter(matches);
+
+  // Editable columns, in the file's order. w = input width in characters.
+  const COLS = [
+    ['name', 'الاسم', 22], ['generic_name', 'الاسم العلمي', 16], ['barcode', 'الباركود', 14, 'ltr'], ['category', 'التصنيف', 10],
+    ['form', 'الشكل', 8], ['unit', 'الوحدة', 6], ['pack_size', 'شرائط/علبة', 4, 'ltr'], ['sell_price', 'سعر البيع', 8, 'ltr'],
+    ['unit_price', 'سعر الشريط', 7, 'ltr'], ['cost_price', 'سعر الشراء', 8, 'ltr'], ['min_stock', 'الحد الأدنى', 4, 'ltr'],
+    ['requires_prescription', 'بوصفة', 2, 'ltr'], ['quantity', 'الكمية', 5, 'ltr'], ['expiry_date', 'الانتهاء', 10, 'ltr'],
+  ];
+  const noQty = () => $('#no-qty', r).checked;
+
+  function statusCell(i) {
+    if (!isOn(i)) return html`<span class="badge">مستبعد</span>`;
+    const line = lineOf(i);
+    if (!line || stale) return html`<span class="muted">…</span>`;
+    if (line.error) return html`<span class="badge danger">خطأ</span><div class="text-danger"><small>${line.error}</small></div>`;
+    return html`${line.action === 'new' ? html`<span class="badge info">جديد</span>` : html`<span class="badge ok">تحديث</span>`}
+      ${line.no_price ? html` <span class="badge warn" title="لن يُباع حتى تحدد سعره">بدون سعر</span>` : ''}
+      ${line.placeholder_expiry ? html` <span class="badge warn" title="تاريخ انتهاء مؤقت بعد سنة — صحّحه لاحقاً">تاريخ مؤقت</span>` : ''}
+      ${line.converted ? html` <span class="badge warn" title="مخزونه الحالي يُعتبر علباً ويُحوّل إلى شرائط">تحويل لشرائط</span>` : ''}`;
+  }
+
+  // What the row changes compared with the medicine in stock, under the price, cost and quantity cells.
+  function hint(i, key) {
+    const line = lineOf(i);
+    if (!isOn(i) || !line || line.error || stale) return '';
+    const typed = String(data[i][key] ?? '').trim();
+    const b = line.before;
+    if (key === 'sell_price' || key === 'cost_price') {
+      const k = key === 'sell_price' ? 'price' : 'cost';
+      const now = line.after[k];
+      let text = '';
+      if (b && b[k] !== now) text = `كان ${num(b[k])} ← سيصبح ${num(now)}`;
+      else if (!typed) text = b ? `يبقى ${num(now)}` : now ? `تلقائي ${num(now)}` : '';
+      else if (Number(typed.replace(/,/g, '')) !== now) text = `سيصبح ${num(now)}`; // rounded to the price step
+      return text ? html`<div class="muted"><small>${text}</small></div>` : '';
+    }
+    if (key === 'quantity') {
+      const med = { pack_size: line.pack_size, unit: line.unit };
+      const parts = [];
+      if (b) parts.push(`الحالي ${stockText(b.stock, { pack_size: b.pack_size, unit: b.unit })}`);
+      if (line.quantity > 0) parts.push(`+ ${stockText(line.quantity, med)}`);
+      return parts.length ? html`<div class="muted"><small>${parts.join(' ')}</small></div>` : '';
+    }
+    return '';
+  }
+
+  function rowHtml(i) {
+    const d = data[i];
+    const err = isOn(i) && !stale && lineOf(i)?.error;
+    return html`<tr data-i="${i}" style="${!isOn(i) ? 'opacity:.5' : err ? 'background:#fff1f1' : ''}">
+      <td><input type="checkbox" data-on ${isOn(i) ? 'checked' : ''} aria-label="استيراد هذا الصنف"></td>
+      <td class="num muted">${i + 1}</td>
+      <td class="rv-st" style="min-width:120px">${statusCell(i)}</td>
+      ${COLS.map(([k, , w, dir]) => html`<td data-k="${k}">
+        <input data-k="${k}" value="${d[k] ?? ''}" size="${w}" ${dir ? html`dir="${dir}"` : ''}
+          ${noQty() && (k === 'quantity' || k === 'expiry_date') ? 'disabled' : ''}>
+        <span class="rv-h">${hint(i, k)}</span></td>`)}
+    </tr>`;
+  }
+
+  /** Update the status and hints of the rows on screen without touching the inputs (keeps focus while typing). */
+  function paintRows() {
+    for (const tr of table.querySelectorAll('tr[data-i]')) {
+      const i = Number(tr.dataset.i);
+      const err = isOn(i) && !stale && lineOf(i)?.error;
+      tr.style.cssText = !isOn(i) ? 'opacity:.5' : err ? 'background:#fff1f1' : '';
+      $('.rv-st', tr).innerHTML = toHtml(statusCell(i));
+      for (const td of tr.querySelectorAll('td[data-k]')) $('.rv-h', td).innerHTML = toHtml(hint(i, td.dataset.k));
+    }
+  }
+
+  function renderTable() {
+    const rows = visible();
+    const pages = Math.max(1, Math.ceil(rows.length / PAGE));
+    page = Math.min(page, pages - 1);
+    table.innerHTML = html`<thead><tr><th></th><th>#</th><th>الحالة</th>${COLS.map(([, label]) => html`<th>${label}</th>`)}</tr></thead>
+      <tbody>${rows.length
+        ? rows.slice(page * PAGE, (page + 1) * PAGE).map(rowHtml)
+        : html`<tr><td colspan="${COLS.length + 3}">${empty('لا توجد أصناف في هذا التصنيف')}</td></tr>`}</tbody>`;
+    $('#rv-pages', r).innerHTML = pages > 1
+      ? html`<button class="btn" type="button" data-page="-1" ${page === 0 ? 'disabled' : ''}>السابق</button>
+          <span class="muted"> صفحة ${page + 1} من ${pages} (${rows.length} صنف) </span>
+          <button class="btn" type="button" data-page="1" ${page >= pages - 1 ? 'disabled' : ''}>التالي</button>`
+      : '';
+  }
+
+  function renderSummary() {
+    const on = data.filter((d) => d._on).length;
+    const off = data.length - on;
+    const errs = totals && !stale ? totals.errors : 0;
+    const count = (pred) => [...review.entries()].filter(([i, l]) => isOn(i) && pred(l)).length;
+    const warns = count((l) => !l.error && (l.no_price || l.placeholder_expiry || l.converted));
+    const tabs = [
+      ['all', `الكل (${data.length})`], ['new', `جديد (${count((l) => l.action === 'new')})`],
+      ['update', `تحديث (${count((l) => l.action === 'update')})`], ['error', `أخطاء (${errs})`],
+      ['warn', `تنبيهات (${warns})`], ['off', `مستبعد (${off})`],
+    ];
+    $('#rv-tabs', r).innerHTML = tabs.map(([k, label]) => html`<button type="button" data-filter="${k}" class="${filter === k ? 'active' : ''}">${label}</button>`);
+    const box = $('#rv-summary', r);
+    if (failed) box.innerHTML = html`<span class="text-danger">تعذر فحص الملف: ${failed}</span>`;
+    else if (!on) box.innerHTML = html`لم يتم تحديد أي صنف للاستيراد.`;
+    else if (stale || checking || !totals) box.innerHTML = html`جارٍ فحص ${on} صنف…`;
+    else {
+      box.innerHTML = html`راجع الأصناف قبل الاستيراد — <b>${on}</b> صنف محدد:
+        <b>${totals.created}</b> جديد، <b>${totals.updated}</b> تحديث، <b>${totals.stocked}</b> رصيد يُضاف
+        ${totals.no_price ? html`، <span class="text-warn">${totals.no_price} بدون سعر بيع</span>` : ''}
+        ${totals.placeholder_expiry ? html`، <span class="text-warn">${totals.placeholder_expiry} بتاريخ انتهاء مؤقت</span>` : ''}
+        ${totals.converted ? html`، <span class="text-warn">${totals.converted} يتحول مخزونه إلى شرائط</span>` : ''}
+        ${errs ? html`<div class="text-danger" style="margin-top:4px"><b>${errs}</b> صنف فيه أخطاء — صحّحها أو استبعدها لتفعيل الاستيراد.</div>` : ''}`;
+    }
+    const btn = $('#rv-import', r);
+    btn.disabled = !on || stale || checking || !!failed || errs > 0;
+    btn.textContent = `تأكيد واستيراد ${on} صنف`;
+  }
+
+  /** The rows to send: the ticked ones, without quantities when the stock will come from a purchase order. */
+  function outgoing() {
+    const idx = data.map((_, i) => i).filter(isOn);
+    const rows = idx.map((i) => {
+      const { _on, ...d } = data[i];
+      return noQty() ? { ...d, quantity: '', expiry_date: '' } : d;
+    });
+    return { idx, rows };
+  }
+
+  async function check() {
+    const mine = ++seq;
+    const { idx, rows } = outgoing();
+    failed = null;
+    if (!rows.length) {
+      review = new Map();
+      totals = null;
+      stale = false;
+      renderSummary();
+      paintRows();
+      return;
+    }
+    checking = true;
+    renderSummary();
+    try {
+      const res = await POST('/api/medicines/import', { rows, dry_run: true });
+      if (!res.dry_run) {
+        // A server older than this page ignores dry_run and really imports: stop checking at once.
+        live.abort();
+        failed = 'الخادم يعمل بنسخة قديمة وقام بالاستيراد فعلاً. أعد تشغيل البرنامج ثم راجع الأصناف المستوردة.';
+        checking = false;
+        return renderSummary();
+      }
+      if (mine !== seq) return; // an edit came in meanwhile; its own check will paint
+      review = new Map(res.review.map((line) => [idx[line.index], line]));
+      totals = res;
+      stale = false;
+    } catch (err) {
+      if (mine !== seq) return;
+      failed = err.message;
+    } finally {
+      if (mine === seq) checking = false;
+    }
+    renderSummary();
+    paintRows();
+  }
+  const recheckSoon = debounce(() => !live.signal.aborted && check(), 700);
+  const changed = () => {
+    stale = true;
+    seq++; // drop any check already on its way
+    renderSummary();
+    paintRows();
+    recheckSoon();
+  };
+
+  table.addEventListener('input', (e) => {
+    const k = e.target.dataset.k;
+    if (!k) return;
+    data[Number(e.target.closest('tr').dataset.i)][k] = e.target.value;
+    changed();
+  });
+  table.addEventListener('change', (e) => {
+    if (!('on' in e.target.dataset)) return;
+    data[Number(e.target.closest('tr').dataset.i)]._on = e.target.checked;
+    changed();
+  });
+  $('#rv-tabs', r).addEventListener('click', (e) => {
+    const b = e.target.closest('[data-filter]');
+    if (!b) return;
+    filter = b.dataset.filter;
+    page = 0;
+    renderSummary();
+    renderTable();
+  });
+  $('#rv-pages', r).addEventListener('click', (e) => {
+    const b = e.target.closest('[data-page]');
+    if (!b) return;
+    page += Number(b.dataset.page);
+    renderTable();
+    table.parentElement.scrollTop = 0;
+  });
+  $('#rv-search', r).addEventListener('input', debounce((e) => {
+    search = e.target.value.trim().toLowerCase();
+    page = 0;
+    renderTable();
+  }, 250));
+  $('#rv-all', r).addEventListener('click', () => {
+    data.forEach((d) => (d._on = true));
+    changed();
+    renderTable();
+  });
+  $('#rv-drop-errors', r).addEventListener('click', () => {
+    if (stale) return toast('انتظر حتى ينتهي الفحص', 'warn');
+    for (const [i, line] of review) if (line.error) data[i]._on = false;
+    changed();
+    renderTable();
+  });
+  $('#no-qty', r).addEventListener('change', () => {
+    changed();
+    renderTable();
+  }, { signal: live.signal });
+  $('#rv-import', r).addEventListener('click', (ev) =>
+    busy(ev.target, async () => {
+      const { rows } = outgoing();
+      const res = await POST('/api/medicines/import', { rows });
+      const notes = [
+        res.no_price ? `${res.no_price} صنف بدون سعر بيع (لن يُباع حتى تحدد سعره)` : '',
+        res.placeholder_expiry ? `${res.placeholder_expiry} رصيد بتاريخ انتهاء مؤقت (${today(365)}) يجب تصحيحه` : '',
+        res.converted ? `${res.converted} صنف تحوّل مخزونه من علب إلى شرائط` : '',
+      ].filter(Boolean);
+      toast([`تم: ${res.created} جديد، ${res.updated} محدث، ${res.stocked} رصيد مضاف`, ...notes].join('\n'), notes.length ? 'warn' : undefined);
+      onImported();
+    }).finally(renderSummary)
+  );
+
+  renderSummary();
+  renderTable();
+  check();
 }
 
 // Clear stock (or medicines + stock) before a fresh import. The server refuses once any sale exists.

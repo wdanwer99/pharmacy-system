@@ -738,97 +738,128 @@ function register(router, { db, config = {} }) {
   // batch-number columns: updates keep the existing manufacturer/shelf, and imported stock has no batch number.
   // Prices may be left empty: new medicines get price 0 (they can't be sold until the admin sets one) and
   // existing medicines keep their current prices. Stock without an expiry date gets a placeholder date.
+  //
+  // With dry_run the whole import runs inside the transaction and is then rolled back: nothing is saved, and
+  // the answer has a review line per row (new or update, prices before and after, stock added, or the error)
+  // so the admin can check every medicine before importing for real.
   const PLACEHOLDER_EXPIRY_DAYS = 365;
+  const DRY_RUN = Symbol('dry run');
   router.post('/api/medicines/import', 'admin', ({ body, user }) => {
     const rows = Array.isArray(body.rows) ? body.rows : [];
+    const dryRun = body.dry_run === true;
     if (!rows.length) throw bad('لا توجد بيانات للاستيراد');
     if (rows.length > 10000) throw bad('الحد الأقصى 10000 صنف في المرة الواحدة');
     let created = 0, updated = 0, stocked = 0, placeholder_expiry = 0, no_price = 0, converted = 0;
     const defaultPercent = pricing.defaultMarkup(db);
     const errors = [];
+    const review = [];
+    const today = v.today();
+    const stockOf = (id) =>
+      db.prepare('SELECT COALESCE(SUM(quantity), 0) AS q FROM batches WHERE medicine_id = ? AND expiry_date >= ?').get(id, today).q;
+    // Prices as the file gives them: per box for a medicine with boxes, else per unit.
+    const shownPrices = (med) => {
+      const k = packSize(med);
+      return { price: k > 1 ? med.pack_price : med.sell_price, cost: v.round2(med.cost_price * k) };
+    };
     // A medicine with boxes (pack_size > 1) is described per box in the file: sell_price is the box price,
     // cost_price the box purchase price, quantity and min_stock are boxes; unit_price is the strip price
     // (empty = box ÷ strips). An empty pack_size keeps the medicine's current one. Giving boxes to a medicine
     // that has stock counted without boxes treats that stock as boxes and turns it into strips.
-    transaction(db, () => {
-      rows.forEach((row, i) => {
-        try {
-          const barcode = v.text(row.barcode, 'الباركود', { max: 64 });
-          const name = v.text(row.name, 'اسم الدواء', { required: true, max: 200 });
-          let existing = barcode ? db.prepare('SELECT * FROM medicines WHERE barcode = ?').get(barcode) : null;
-          if (!existing) existing = db.prepare('SELECT * FROM medicines WHERE name = ? AND barcode IS NULL').get(name);
-          const n = blank(row.pack_size) ? packSize(existing) : v.int(row.pack_size, 'عدد الشرائط في العلبة', { min: 1 }) || 1;
-          const input = n > 1
-            ? { ...row, pack_size: n, pack_price: row.sell_price, sell_price: row.unit_price, pack_cost_price: row.cost_price, cost_price: '' }
-            : { ...row, pack_size: n };
-          const m = readMedicine(input, {}, { priceRequired: false, step: step() });
-          m.min_stock *= n;
-          const convert = existing && packSize(existing) === 1 && n > 1;
-          const before = convert ? asBoxPrices(existing, n) : existing;
-          if (existing && blank(row.sell_price)) {
-            m.pack_price = n > 1 ? before.pack_price : 0;
-            if (blank(row.unit_price)) m.sell_price = before.sell_price;
-          }
-          if (existing && blank(row.cost_price)) m.cost_price = convert ? existing.cost_price / n : existing.cost_price;
-          // No sale price in the file: a medicine priced by a percentage gets it from the purchase price.
-          if (blank(row.sell_price) && blank(row.unit_price)) {
-            const auto = pricing.autoPrices(m, pricing.effectiveMarkup(existing || {}, defaultPercent), step());
-            if (auto) Object.assign(m, auto);
-          }
-          if (m.sell_price <= 0) no_price++;
-          let id;
-          if (existing) {
-            id = existing.id;
-            m.id = id;
-            if (convert) {
-              countInStrips(id, n);
-              converted++;
+    try {
+      transaction(db, () => {
+        rows.forEach((row, i) => {
+          try {
+            const barcode = v.text(row.barcode, 'الباركود', { max: 64 });
+            const name = v.text(row.name, 'اسم الدواء', { required: true, max: 200 });
+            let existing = barcode ? db.prepare('SELECT * FROM medicines WHERE barcode = ?').get(barcode) : null;
+            if (!existing) existing = db.prepare('SELECT * FROM medicines WHERE name = ? AND barcode IS NULL').get(name);
+            const n = blank(row.pack_size) ? packSize(existing) : v.int(row.pack_size, 'عدد الشرائط في العلبة', { min: 1 }) || 1;
+            const input = n > 1
+              ? { ...row, pack_size: n, pack_price: row.sell_price, sell_price: row.unit_price, pack_cost_price: row.cost_price, cost_price: '' }
+              : { ...row, pack_size: n };
+            const m = readMedicine(input, {}, { priceRequired: false, step: step() });
+            m.min_stock *= n;
+            const convert = existing && packSize(existing) === 1 && n > 1;
+            const before = convert ? asBoxPrices(existing, n) : existing;
+            if (existing && blank(row.sell_price)) {
+              m.pack_price = n > 1 ? before.pack_price : 0;
+              if (blank(row.unit_price)) m.sell_price = before.sell_price;
             }
-            db.prepare(
-              `UPDATE medicines SET name=:name, generic_name=:generic_name, barcode=:barcode, category=:category, form=:form,
-                unit=:unit, sell_price=:sell_price, cost_price=:cost_price, pack_size=:pack_size, pack_price=:pack_price,
-                min_stock=:min_stock, requires_prescription=:requires_prescription, active=1 WHERE id=:id`
-            ).run((({ manufacturer, shelf, ...rest }) => rest)(m));
-            logPriceChange(id, before, m, user.id);
-            updated++;
-          } else {
-            id = Number(
-              db
-                .prepare(
-                  `INSERT INTO medicines (name, generic_name, barcode, category, form, unit, manufacturer, sell_price,
-                    cost_price, pack_size, pack_price, min_stock, requires_prescription, shelf)
-                   VALUES (:name,:generic_name,:barcode,:category,:form,:unit,:manufacturer,:sell_price,:cost_price,
-                    :pack_size,:pack_price,:min_stock,:requires_prescription,:shelf)`
-                )
-                .run(m).lastInsertRowid
-            );
-            created++;
-          }
-          const qty = v.int(row.quantity, 'الكمية') * n;
-          if (qty > 0) {
-            const expiry = v.date(row.expiry_date, 'تاريخ الانتهاء');
-            if (!expiry) placeholder_expiry++;
-            addBatch({
-              medicine_id: id,
-              batch_no: null,
-              expiry_date: expiry || v.today(PLACEHOLDER_EXPIRY_DAYS),
-              quantity: qty,
-              cost_price: m.cost_price,
-              user_id: user.id,
-              reason: expiry ? 'استيراد من ملف' : 'استيراد من ملف — تاريخ انتهاء مؤقت، يجب تصحيحه',
+            if (existing && blank(row.cost_price)) m.cost_price = convert ? existing.cost_price / n : existing.cost_price;
+            const was = existing && {
+              ...shownPrices(existing), stock: stockOf(existing.id), pack_size: packSize(existing), unit: existing.unit,
+            };
+            // No sale price in the file: a medicine priced by a percentage gets it from the purchase price.
+            if (blank(row.sell_price) && blank(row.unit_price)) {
+              const auto = pricing.autoPrices(m, pricing.effectiveMarkup(existing || {}, defaultPercent), step());
+              if (auto) Object.assign(m, auto);
+            }
+            if (m.sell_price <= 0) no_price++;
+            let id;
+            if (existing) {
+              id = existing.id;
+              m.id = id;
+              if (convert) {
+                countInStrips(id, n);
+                converted++;
+              }
+              db.prepare(
+                `UPDATE medicines SET name=:name, generic_name=:generic_name, barcode=:barcode, category=:category, form=:form,
+                  unit=:unit, sell_price=:sell_price, cost_price=:cost_price, pack_size=:pack_size, pack_price=:pack_price,
+                  min_stock=:min_stock, requires_prescription=:requires_prescription, active=1 WHERE id=:id`
+              ).run((({ manufacturer, shelf, ...rest }) => rest)(m));
+              logPriceChange(id, before, m, user.id);
+              updated++;
+            } else {
+              id = Number(
+                db
+                  .prepare(
+                    `INSERT INTO medicines (name, generic_name, barcode, category, form, unit, manufacturer, sell_price,
+                      cost_price, pack_size, pack_price, min_stock, requires_prescription, shelf)
+                     VALUES (:name,:generic_name,:barcode,:category,:form,:unit,:manufacturer,:sell_price,:cost_price,
+                      :pack_size,:pack_price,:min_stock,:requires_prescription,:shelf)`
+                  )
+                  .run(m).lastInsertRowid
+              );
+              created++;
+            }
+            const qty = v.int(row.quantity, 'الكمية') * n;
+            let expiry = null;
+            if (qty > 0) {
+              expiry = v.date(row.expiry_date, 'تاريخ الانتهاء');
+              if (!expiry) placeholder_expiry++;
+              addBatch({
+                medicine_id: id,
+                batch_no: null,
+                expiry_date: expiry || v.today(PLACEHOLDER_EXPIRY_DAYS),
+                quantity: qty,
+                cost_price: m.cost_price,
+                user_id: user.id,
+                reason: expiry ? 'استيراد من ملف' : 'استيراد من ملف — تاريخ انتهاء مؤقت، يجب تصحيحه',
+              });
+              stocked++;
+            }
+            review.push({
+              index: i, action: existing ? 'update' : 'new', name: m.name, pack_size: n, unit: m.unit,
+              before: was || null, after: shownPrices(m), quantity: qty,
+              no_price: m.sell_price <= 0, placeholder_expiry: qty > 0 && !expiry, converted: convert,
             });
-            stocked++;
+          } catch (err) {
+            errors.push({ row: i + 2, message: err.message });
+            review.push({ index: i, error: err.message });
           }
-        } catch (err) {
-          errors.push({ row: i + 2, message: err.message });
+        });
+        if (dryRun) throw DRY_RUN;
+        if (errors.length) {
+          const e = bad('توجد أخطاء في الملف، لم يتم استيراد أي صنف');
+          e.details = errors.slice(0, 50);
+          throw e;
         }
       });
-      if (errors.length) {
-        const e = bad('توجد أخطاء في الملف، لم يتم استيراد أي صنف');
-        e.details = errors.slice(0, 50);
-        throw e;
-      }
-    });
+    } catch (err) {
+      if (err !== DRY_RUN) throw err;
+      return { dry_run: true, review, errors: errors.length, created, updated, stocked, placeholder_expiry, no_price, converted };
+    }
     return { created, updated, stocked, placeholder_expiry, no_price, ...(converted && { converted }) };
   });
 
