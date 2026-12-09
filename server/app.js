@@ -22,6 +22,9 @@ function createApp({ db, config }) {
   require('./api/needs').register(router, { db });
   require('./api/salaries').register(router, { db });
   require('./api/cash-exchanges').register(router, { db });
+  require('./api/scanner').register(router, {
+    db, httpsPort: config.httpsPort || 0, phoneAddresses: config.phoneAddresses || (() => []),
+  });
 
   return async function handle(req, res) {
     const url = new URL(req.url, 'http://localhost');

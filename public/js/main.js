@@ -12,6 +12,7 @@ const READ_ON_OPEN = ['alerts', 'needs'];
 export const NAV = [
   { id: 'dashboard', href: '#/', label: 'الرئيسية', icon: 'home' },
   { id: 'pos', href: '#/pos', label: 'نقطة البيع', icon: 'pos', key: 'F2' },
+  { id: 'scanner', href: '#/scanner', label: 'ماسح الهاتف', icon: 'barcode' },
   { id: 'shift', href: '#/shift', label: 'الوردية والصندوق', icon: 'cash' },
   { id: 'medicines', href: '#/medicines', label: 'الأدوية والمخزون', icon: 'pill' },
   { id: 'alerts', href: '#/alerts', label: 'التنبيهات', icon: 'alert', badge: 'alerts' },
@@ -34,6 +35,7 @@ export const NAV = [
 const ROUTES = [
   [/^\/$/, () => import('./pages/dashboard.js')],
   [/^\/pos$/, () => import('./pages/pos.js')],
+  [/^\/scanner$/, () => import('./pages/scanner.js')],
   [/^\/medicines$/, () => import('./pages/medicines.js')],
   [/^\/medicines\/split$/, () => import('./pages/medicine-split.js'), true],
   [/^\/medicines\/(\d+)$/, () => import('./pages/medicine-detail.js')],

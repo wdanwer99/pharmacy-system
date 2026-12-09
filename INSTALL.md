@@ -189,6 +189,26 @@
 
 ---
 
+## الهاتف كقارئ باركود (مجاناً وبدون إنترنت)
+
+كاميرا الهاتف تقرأ الباركود، ويُضاف الصنف إلى سلة **نقطة البيع المفتوحة على الكمبيوتر**. لا يحتاج تطبيقاً ولا إنترنت، فقط أن يصل الهاتف إلى الجهاز الرئيسي:
+- **عبر الواي فاي بدون إنترنت:** اربط الهاتف بنفس الراوتر (أو اجعل الكمبيوتر يتصل بنقطة اتصال الهاتف). ملف `start.bat` يحتوي السطر `set "HTTPS_HOST=0.0.0.0"` الذي يفتح **صفحة الماسح المشفّرة فقط** (المنفذ 3443) لأجهزة الواي فاي، ويبقى العنوان العادي (المنفذ 3000) على هذا الكمبيوتر فقط. احذف السطر لإيقاف ذلك.
+- **أو عبر Tailscale** بتشغيل `start-phone.bat` (يحتاج Tailscale إلى الإنترنت للاتصال).
+
+**الخطوات:**
+1. على الكمبيوتر افتح **نقطة البيع** واضغط زر **ماسح الهاتف** أعلى الصفحة: يظهر العنوان الذي تفتحه على الهاتف، مثل `https://192.168.1.10:3443/#/scanner` (يظهر أيضاً في النافذة السوداء).
+2. افتح العنوان في **Chrome** أو **Safari** على الهاتف. في المرة الأولى تظهر رسالة **"الاتصال ليس خاصاً"**: اضغط **متقدم ← المتابعة**. هذا طبيعي؛ النظام يصنع شهادة الأمان بنفسه لأن المتصفح لا يسمح بالكاميرا إلا عبر HTTPS.
+3. سجّل الدخول **بنفس الحساب** المفتوح على الكمبيوتر، واسمح باستخدام الكاميرا.
+4. وجّه الكاميرا إلى الباركود: يُسمع صوت ويظهر اسم الدواء على الهاتف، ويُضاف إلى سلة الكمبيوتر.
+
+**ملاحظات:**
+- يُرسل الهاتف إلى نقطة البيع المفتوحة بنفس الحساب فقط. إن كانت أكثر من شاشة مفتوحة يمكنك اختيار الشاشة من أعلى صفحة الهاتف.
+- الباركود غير المسجّل يظهر خطأً على الهاتف ولا يصل للكمبيوتر.
+- إذا ظهرت رسالة جدار حماية ويندوز عن Node.js فاسمح له على **الشبكات الخاصة**.
+- أضف الصفحة إلى **الشاشة الرئيسية** للهاتف لفتحها بسرعة.
+
+---
+
 ## لينكس أو ماك (الجهاز الرئيسي)
 
 1. ثبّت Node.js 22.13 أو أحدث (من [nodejs.org](https://nodejs.org) أو مدير الحزم).
@@ -325,6 +345,17 @@ Receipts print from the **browser of the device that made the sale**, and a scan
 - **Thermal printer (58/80 mm):** install the driver, make it the **default printer**, and set the paper size to the roll width. For silent printing, create a desktop shortcut with this target:
   `"C:\Program Files\Google\Chrome\Application\chrome.exe" --kiosk-printing --app=http://localhost:3000`
   On a client device, replace `localhost` with the main computer's IP. For Edge, use `"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"`. Close every browser window first, then open it from the shortcut and print a test receipt from **Settings**.
+
+## Phone as a barcode scanner (free, offline)
+
+The phone camera reads a barcode and the item is added to the cart of the **POS page open on a PC**. No app, no internet. The phone only has to reach the main computer: over Wi-Fi (works with no internet), or over Tailscale with `start-phone.bat` (Tailscale needs internet to connect). For Wi-Fi, `start.bat` sets `HTTPS_HOST=0.0.0.0`: only the encrypted HTTPS port (3443) is open to the network, and plain http (port 3000) stays on this computer. Delete that line to turn it off.
+
+1. On the PC, open **POS** and click **ماسح الهاتف** (phone scanner). It shows the address to open on the phone, e.g. `https://192.168.1.10:3443/#/scanner`. The black window shows it too.
+2. Open it in Chrome or Safari on the phone. The first time, the browser warns **"Your connection is not private"**: tap **Advanced → Proceed**. That's expected: browsers only allow the camera over HTTPS, so the system makes its own certificate (`data\https-*.pem`).
+3. Log in with **the same account** as the PC, and allow the camera.
+4. Point at a barcode: the phone beeps and shows the medicine name, and the item appears in the PC's cart.
+
+The phone sends only to POS pages of the same account; with several open, pick one at the top of the phone page. Unknown barcodes show an error on the phone and never reach the PC. Android Chrome uses its built-in decoder; other browsers (iPhone) use the bundled one in `public/vendor/zxing`. HTTPS listens on port 3443; set `HTTPS_PORT` to change it, or `HTTPS_PORT=0` to turn it off.
 
 ## Linux / macOS (main computer)
 

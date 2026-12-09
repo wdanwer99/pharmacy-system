@@ -88,6 +88,11 @@ async function check() {
   }
 }
 
+/** The user worked without touching this page (a code scanned with the phone into this PC's cart). */
+export function noteActivity() {
+  if (timers.length) markActive();
+}
+
 /** Start watching once the user is logged in. `logout` is called after the idle logout. */
 export function startSessionWatch(logout) {
   stopSessionWatch();

@@ -1,11 +1,13 @@
 'use strict';
 // Entry point: `node server/index.js` (or start.bat / start.sh).
 const http = require('node:http');
+const https = require('node:https');
 const os = require('node:os');
 const path = require('node:path');
 const { openDatabase } = require('./db');
 const { createApp } = require('./app');
 const backup = require('./backup');
+const { loadCertificate } = require('./tls');
 
 const [major, minor] = process.versions.node.split('.').map(Number);
 if (major < 22 || (major === 22 && minor < 13)) {
@@ -16,6 +18,8 @@ if (major < 22 || (major === 22 && minor < 13)) {
 
 const ROOT = path.join(__dirname, '..');
 const PORT = Number(process.env.PORT) || 3000;
+// A second, HTTPS port for the phone scanner page (phones only allow the camera over HTTPS). 0 turns it off.
+const HTTPS_PORT = process.env.HTTPS_PORT === undefined ? 3443 : Number(process.env.HTTPS_PORT) || 0;
 // By default: this computer, plus this computer's Tailscale address if Tailscale is running, so the
 // owner's own phone can connect over the encrypted private Tailscale network (never the local Wi-Fi).
 // HOST overrides this and may list several addresses separated by commas, e.g. "127.0.0.1,100.x.y.z".
@@ -33,11 +37,45 @@ function tailscaleAddresses() {
 const HOSTS = process.env.HOST
   ? process.env.HOST.split(',').map((h) => h.trim()).filter(Boolean)
   : ['127.0.0.1', ...tailscaleAddresses()];
+// Where the HTTPS port listens: the same as HOST unless HTTPS_HOST says otherwise. HTTPS_HOST=0.0.0.0 lets
+// phones on the pharmacy Wi-Fi reach the (encrypted) scanner page while plain http stays on this computer.
+const HTTPS_HOSTS = process.env.HTTPS_HOST
+  ? process.env.HTTPS_HOST.split(',').map((h) => h.trim()).filter(Boolean)
+  : HOSTS;
 const DB_FILE = process.env.DB_FILE || path.join(ROOT, 'data', 'pharmacy.db');
 const BACKUP_DIR = process.env.BACKUP_DIR || path.join(ROOT, 'backups');
 
 const db = openDatabase(DB_FILE, { backupDir: BACKUP_DIR });
-const handler = createApp({ db, config: { backupDir: BACKUP_DIR } });
+
+let tlsOptions = null;
+if (HTTPS_PORT) {
+  try {
+    tlsOptions = loadCertificate(path.dirname(DB_FILE));
+  } catch (err) {
+    console.error('[https] could not prepare the certificate, the phone scanner will not work:', err.message);
+  }
+}
+const isLoopback = (h) => h === '127.0.0.1' || h === 'localhost' || h === '::1';
+/** The addresses other devices can reach this computer at, for servers listening on `hosts`. */
+function otherDeviceAddresses(hosts = HOSTS) {
+  const out = [];
+  for (const host of hosts) {
+    if (host === '0.0.0.0') {
+      for (const list of Object.values(os.networkInterfaces())) {
+        for (const a of list || []) if (a.family === 'IPv4' && !a.internal) out.push(a.address);
+      }
+    } else if (!isLoopback(host)) out.push(host);
+  }
+  return [...new Set(out)];
+}
+const handler = createApp({
+  db,
+  config: {
+    backupDir: BACKUP_DIR,
+    httpsPort: tlsOptions ? HTTPS_PORT : 0,
+    phoneAddresses: () => otherDeviceAddresses(HTTPS_HOSTS),
+  },
+});
 
 function autoBackup() {
   try {
@@ -59,7 +97,6 @@ function onRequest(req, res) {
   });
 }
 
-const isLoopback = (h) => h === '127.0.0.1' || h === 'localhost' || h === '::1';
 const servers = HOSTS.map((host) => {
   const server = http.createServer(onRequest);
   server.on('error', (err) => {
@@ -75,19 +112,31 @@ const servers = HOSTS.map((host) => {
   return server;
 });
 
+// HTTPS is an extra: if its port is taken the system still runs; only the phone camera page does not.
+// 0.0.0.0 already covers every address; binding others next to it would clash.
+const httpsBind = HTTPS_HOSTS.includes('0.0.0.0') ? ['0.0.0.0'] : HTTPS_HOSTS;
+const httpsServers = tlsOptions
+  ? httpsBind.map((host) => {
+      const server = https.createServer(tlsOptions, onRequest);
+      server.on('error', (err) => {
+        console.error(`[https] ${host}:${HTTPS_PORT} ${err.code === 'EADDRINUSE' ? 'المنفذ مستخدم' : err.message}`);
+        console.error('        ماسح الباركود بكاميرا الهاتف لن يعمل. The phone camera scanner will not work.');
+      });
+      server.listen(HTTPS_PORT, host);
+      return server;
+    })
+  : [];
+
 Promise.all(servers.map((s) => new Promise((r) => s.once('listening', r)))).then(() => {
   console.log('==============================================');
   console.log('  نظام إدارة الصيدلية يعمل الآن');
   console.log(`  على هذا الجهاز:  http://localhost:${PORT}`);
-  for (const host of HOSTS) {
-    if (host === '0.0.0.0') {
-      for (const list of Object.values(os.networkInterfaces())) {
-        for (const a of list || []) {
-          if (a.family === 'IPv4' && !a.internal) console.log(`  من جهاز آخر في الشبكة: http://${a.address}:${PORT}`);
-        }
-      }
-    } else if (!isLoopback(host)) {
-      console.log(`  من الهاتف / جهاز آخر:  http://${host}:${PORT}`);
+  for (const a of otherDeviceAddresses()) {
+    console.log(`  من الهاتف / جهاز آخر:  http://${a}:${PORT}`);
+  }
+  if (tlsOptions) {
+    for (const a of otherDeviceAddresses(HTTPS_HOSTS)) {
+      console.log(`  ماسح الباركود بالهاتف:  https://${a}:${HTTPS_PORT}/#/scanner`);
     }
   }
   console.log('  لا تغلق هذه النافذة أثناء العمل');
@@ -96,7 +145,7 @@ Promise.all(servers.map((s) => new Promise((r) => s.once('listening', r)))).then
 
 function shutdown() {
   console.log('\nإيقاف النظام...');
-  for (const s of servers) s.close();
+  for (const s of [...servers, ...httpsServers]) s.close();
   try {
     db.close();
   } catch {}

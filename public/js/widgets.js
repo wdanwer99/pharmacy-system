@@ -1,5 +1,5 @@
 // Reusable widgets: autocomplete search box, barcode scanner listener.
-import { GET, html, esc, num, money, debounce, state, qs, packOf, stockText, stripName, BOX, boxLabel } from './core.js';
+import { GET, bgGET, api, html, esc, num, money, debounce, state, qs, packOf, stockText, stripName, BOX, boxLabel } from './core.js';
 
 /**
  * Turn an <input> into an autocomplete.
@@ -152,6 +152,67 @@ export function listenForScanner(onScan) {
   };
   document.addEventListener('keydown', handler);
   return () => document.removeEventListener('keydown', handler);
+}
+
+/**
+ * Codes scanned with a phone camera for this page (see server/api/scanner.js). The page is a "station" the phone
+ * picks; it asks the server for new codes in a loop. Its id is kept for this tab, so a reload stays the same
+ * station and the codes it already handled are not handled again. Returns a function that stops listening.
+ */
+export function listenForPhoneScanner(onScan) {
+  const KEY = 'pharmacy:scanner-station';
+  let saved = null;
+  try {
+    saved = JSON.parse(sessionStorage.getItem(KEY));
+  } catch {}
+  const fresh = () => {
+    const bytes = crypto.getRandomValues(new Uint8Array(16)); // randomUUID needs HTTPS; this works on plain http too
+    return { id: [...bytes].map((b) => b.toString(16).padStart(2, '0')).join(''), after: 0, user: state.user?.id };
+  };
+  if (!saved || !/^[a-f0-9]{32}$/.test(saved.id) || saved.user !== state.user?.id) saved = fresh();
+  const save = () => {
+    try {
+      sessionStorage.setItem(KEY, JSON.stringify(saved));
+    } catch {}
+  };
+  save();
+  let stopped = false;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  (async () => {
+    while (!stopped && state.user) {
+      let res;
+      try {
+        res = await bgGET('/api/scanner/wait' + qs({ station: saved.id, after: saved.after }));
+      } catch {
+        await sleep(3000); // server restarting or the network dropped: try again
+        continue;
+      }
+      if (res.replaced) {
+        if (stopped) return;
+        saved = fresh(); // a duplicated tab now uses our id: become a separate station
+        save();
+        continue;
+      }
+      for (const { seq, code } of res.codes || []) {
+        // Not while a dialog is open (e.g. payment): the code waits, as a USB scan would be ignored there.
+        while (!stopped && document.querySelector('.modal-backdrop')) await sleep(300);
+        if (stopped) return; // not confirmed: the next POS page gets it again
+        if (seq <= saved.after) continue;
+        saved.after = seq;
+        save();
+        try {
+          await onScan(code);
+        } catch {}
+      }
+    }
+  })();
+
+  return () => {
+    stopped = true;
+    // Tell the server right away, so the phone stops sending here instead of after the timeout.
+    api('POST', '/api/scanner/leave', { station: saved.id }, { background: true }).catch(() => {});
+  };
 }
 
 export function statCard(label, value, { tone = '', href = '', sub = '' } = {}) {

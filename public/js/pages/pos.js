@@ -4,7 +4,8 @@ import {
   PAYMENT_LABELS, dateOnly, isAdmin, ltr, packOf, stockText, stripName, BOX, boxLabel, splitParts, canEditSalePrice,
 } from '../core.js';
 import { setHeader, refreshBadges } from '../main.js';
-import { medicinePicker, customerPicker, listenForScanner } from '../widgets.js';
+import { medicinePicker, customerPicker, listenForScanner, listenForPhoneScanner } from '../widgets.js';
+import { noteActivity } from '../session.js';
 import { printReceipt } from '../receipt.js';
 import { sendSaleWhatsApp } from '../whatsapp.js';
 import { icon } from '../icons.js';
@@ -175,7 +176,8 @@ export default async function pos(root) {
     return;
   }
   setHeader('نقطة البيع', html`<button class="btn" id="new-sale">${icon('plus')} بيع جديد</button>
-    <button class="btn" id="load-rx">${icon('rx')} صرف وصفة</button>`);
+    <button class="btn" id="load-rx">${icon('rx')} صرف وصفة</button>
+    <button class="btn" id="phone-scan" title="استخدم كاميرا الهاتف لمسح الباركود إلى هذه السلة">${icon('barcode')} ماسح الهاتف</button>`);
 
   root.innerHTML = html`
     <div class="pos">
@@ -454,6 +456,33 @@ export default async function pos(root) {
     });
   }
 
+  // How to use a phone camera as the scanner for this screen.
+  async function phoneScannerHelp() {
+    let info;
+    try {
+      info = await GET('/api/scanner/info');
+    } catch (err) {
+      return showError(err);
+    }
+    const body = info.urls.length
+      ? html`<ol class="steps">
+          <li>اربط الهاتف بنفس شبكة الواي فاي (أو Tailscale) التي يتصل بها هذا الكمبيوتر. لا يلزم إنترنت.</li>
+          <li>افتح هذا العنوان في متصفح الهاتف (Chrome أو Safari):
+            ${info.urls.map((u) => html`<div class="scanner-url">${ltr(u)}</div>`)}</li>
+          <li>في المرة الأولى تظهر رسالة <b>"الاتصال ليس خاصاً"</b>: اضغط <b>متقدم</b> ثم <b>المتابعة</b>. هذا طبيعي لأن الشهادة صادرة من هذا الكمبيوتر نفسه.</li>
+          <li>سجّل الدخول <b>بنفس الحساب</b> المستخدم هنا (${state.user.full_name}) واسمح باستخدام الكاميرا.</li>
+          <li>وجّه الكاميرا إلى الباركود: يُضاف الصنف إلى هذه السلة مباشرة ما دامت صفحة "نقطة البيع" مفتوحة.</li>
+        </ol>
+        <p class="muted">نصيحة: أضف الصفحة إلى الشاشة الرئيسية للهاتف لفتحها بسرعة.</p>`
+      : html`<div class="alert-box warn">${info.https_port
+          ? 'النظام الآن لا يقبل الاتصال إلا من هذا الكمبيوتر، فلا يستطيع الهاتف الوصول إليه.'
+          : 'منفذ HTTPS اللازم لكاميرا الهاتف غير مفعّل على هذا الخادم.'}</div>
+        <p>لتفعيل الهاتف عبر الواي فاي: تأكد أن ملف <b>start.bat</b> يحتوي السطر <span class="ltr">set "HTTPS_HOST=0.0.0.0"</span>،
+        ثم أغلق النافذة السوداء وشغّل النظام من جديد، وافتح هذه النافذة مرة أخرى لترى العنوان.
+        (أو شغّله بملف <b>start-phone.bat</b> عبر Tailscale.)</p>`;
+    modal({ title: 'استخدام الهاتف كماسح باركود', body, actions: html`<button class="btn" data-close>إغلاق</button>` });
+  }
+
   async function loadPrescription() {
     let list;
     try {
@@ -643,8 +672,14 @@ export default async function pos(root) {
     search.focus();
   });
   $('#load-rx').addEventListener('click', loadPrescription);
+  $('#phone-scan').addEventListener('click', phoneScannerHelp);
 
   const stopScanner = listenForScanner(scan);
+  // Codes scanned with the phone camera land in this cart (the phone picks this screen).
+  const stopPhoneScanner = listenForPhoneScanner(async (code) => {
+    noteActivity(); // the user is working, just not on this PC's keyboard
+    await scan(code);
+  });
   const onKey = (e) => {
     if (document.querySelector('.modal-backdrop')) return;
     if (e.key === 'F9') {
@@ -682,6 +717,7 @@ export default async function pos(root) {
     window.removeEventListener('focus', onFocus);
     window.removeEventListener('storage', onStorage);
     stopScanner();
+    stopPhoneScanner();
     document.removeEventListener('keydown', onKey);
   };
 }

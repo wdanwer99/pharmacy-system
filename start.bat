@@ -9,6 +9,9 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
+rem Phones on the pharmacy Wi-Fi may open the encrypted phone-scanner page (https, port 3443).
+rem The normal address (http, port 3000) stays on this computer only. Delete this line to turn it off.
+set "HTTPS_HOST=0.0.0.0"
 rem Open the app in the browser after the server starts.
 start "" /b cmd /c "timeout /t 2 >nul & start http://localhost:3000"
 node --disable-warning=ExperimentalWarning server\index.js

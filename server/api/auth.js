@@ -12,7 +12,7 @@ const IDLE_MS = 60 * 60 * 1000;
 const ALIVE_MS = 5 * 60 * 1000;
 const ROLES = ['admin', 'pharmacist'];
 // Sidebar pages the admin may hide from pharmacists (ids of the non-admin entries of NAV in public/js/main.js).
-const PHARMACIST_PAGES = ['dashboard', 'pos', 'shift', 'medicines', 'alerts', 'needs', 'sales', 'prescriptions',
+const PHARMACIST_PAGES = ['dashboard', 'pos', 'scanner', 'shift', 'medicines', 'alerts', 'needs', 'sales', 'prescriptions',
   'customers', 'suppliers', 'purchases'];
 
 // Simple in-memory login throttling: 10 failed attempts per username per 15 minutes.
