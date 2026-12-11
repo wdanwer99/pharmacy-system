@@ -1,6 +1,6 @@
 // Next order list: items to buy in the next supplier order. Everyone can add; the admin edits or
 // deletes any item and marks items as ordered; a pharmacist edits or deletes their own open items.
-// Printable and exportable to send to a supplier.
+// Anyone can tick items and make an order sheet (PDF) of them to send to a supplier. Also printable and exportable.
 import {
   GET, POST, PUT, DEL, html, $, $$, num, money, busy, toast, showError, confirmDialog, isAdmin,
   dateTime, empty, today, downloadXlsx, state, packOf, stockText, BOX, modal,
@@ -8,6 +8,7 @@ import {
 import { setHeader, refreshBadges } from '../main.js';
 import { medicinePicker } from '../widgets.js';
 import { icon } from '../icons.js';
+import { orderSheetDialog } from '../order-sheet.js';
 
 export default async function needs(root) {
   const admin = isAdmin();
@@ -97,10 +98,10 @@ export default async function needs(root) {
     // Quantities are in boxes for medicines that have them; stock and cost_price are per strip.
     const unitOf = (r) => (packOf(r) > 1 ? BOX : r.unit || '');
     const estimate = rows.reduce((s, r) => s + (r.cost_price || 0) * packOf(r) * r.quantity, 0);
-    const cols = (open && admin ? 1 : 0) + 5 + (admin ? 1 : 0) + 2;
+    const cols = 1 + 5 + (admin ? 1 : 0) + 2;
     $('#needs-table', root).innerHTML = html`
       <thead><tr>
-        ${open && admin ? html`<th class="no-print" style="width:36px"><input type="checkbox" id="check-all" aria-label="تحديد الكل"></th>` : ''}
+        <th class="no-print" style="width:36px">${rows.length ? html`<input type="checkbox" id="check-all" aria-label="تحديد الكل">` : ''}</th>
         <th>#</th><th>الصنف</th><th class="num">المخزون</th><th class="num">الكمية المطلوبة</th><th>ملاحظة</th>
         ${admin ? html`<th class="num no-print">التكلفة التقديرية</th>` : ''}
         <th class="no-print">${open ? 'أضافه' : 'تم الطلب'}</th>
@@ -108,7 +109,7 @@ export default async function needs(root) {
       </tr></thead>
       <tbody>${rows.length
         ? rows.map((r, i) => html`<tr data-id="${r.id}">
-            ${open && admin ? html`<td class="no-print"><input type="checkbox" data-check="${r.id}" aria-label="تحديد ${r.name}"></td>` : ''}
+            <td class="no-print"><input type="checkbox" data-check="${r.id}" aria-label="تحديد ${r.name}"></td>
             <td>${i + 1}</td>
             <td>${r.medicine_id
                 ? html`<a href="#/medicines/${r.medicine_id}"><b>${r.name}</b></a>`
@@ -141,19 +142,31 @@ export default async function needs(root) {
       ${admin && open && estimate > 0 ? html`<tfoot class="no-print"><tr>
         <td colspan="${cols - 3}"><b>إجمالي التكلفة التقديرية</b> <small class="muted">(بآخر سعر شراء، للأصناف الموجودة في النظام)</small></td>
         <td class="num"><b>${money(estimate)}</b></td><td colspan="2"></td></tr></tfoot>` : ''}`;
-    $('#bulk', root).innerHTML = admin && open && rows.length
-      ? html`<button class="btn" id="order-selected" disabled>تم طلب المحدد</button>
-          <span class="muted"><small>حدد الأصناف التي طلبتها من المورد لتنتقل إلى "تم طلبه".</small></span>`
+    $('#bulk', root).innerHTML = rows.length
+      ? html`<button class="btn primary" id="sheet-selected" disabled>${icon('download')} طلبية PDF للمحدد</button>
+          ${admin && open ? html`<button class="btn" id="order-selected" disabled>تم طلب المحدد</button>` : ''}
+          <span class="muted"><small>حدد الأصناف ثم أنشئ منها طلبية PDF لإرسالها للمورد${admin && open ? '، أو انقلها إلى "تم طلبه" بعد طلبها' : ''}.</small></span>`
       : '';
   }
 
   const selected = () => $$('[data-check]', root).filter((c) => c.checked).map((c) => Number(c.dataset.check));
   const updateBulk = () => {
-    const btn = $('#order-selected', root);
-    if (!btn) return;
     const n = selected().length;
-    btn.disabled = !n;
-    btn.textContent = n ? `تم طلب المحدد (${n})` : 'تم طلب المحدد';
+    const all = $('#check-all', root);
+    if (all) {
+      all.checked = n > 0 && n === rows.length;
+      all.indeterminate = n > 0 && n < rows.length;
+    }
+    const order = $('#order-selected', root);
+    if (order) {
+      order.disabled = !n;
+      order.textContent = n ? `تم طلب المحدد (${n})` : 'تم طلب المحدد';
+    }
+    const sheet = $('#sheet-selected', root);
+    if (sheet) {
+      sheet.disabled = !n;
+      sheet.innerHTML = html`${icon('download')} ${n ? `طلبية PDF للمحدد (${n})` : 'طلبية PDF للمحدد'}`;
+    }
   };
 
   async function markOrdered(ids) {
@@ -202,6 +215,12 @@ export default async function needs(root) {
     if (b.dataset.tab) {
       tab = b.dataset.tab;
       return load();
+    }
+    if (b.id === 'sheet-selected') {
+      const ids = new Set(selected());
+      const items = rows.filter((r) => ids.has(r.id));
+      if (items.length) busy(b, () => orderSheetDialog(items));
+      return;
     }
     if (b.id === 'order-selected') {
       const ids = selected();
