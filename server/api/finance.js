@@ -344,6 +344,17 @@ function register(router, { db }) {
       )
       .all(p)
       .map((r) => ({ ...r, net: v.round2(r.received - r.refunded) }));
+    // Cash for Bankak: that cash left the drawer and the same amount came in by Bankak. The total received is
+    // unchanged; the cash line goes down and the Bankak line up by it, so each matches the drawer and the bank.
+    const cash_exchanged = v.round2(
+      db.prepare('SELECT COALESCE(SUM(amount), 0) AS v FROM cash_exchanges WHERE date(created_at) BETWEEN :from AND :to').get(p).v
+    );
+    if (cash_exchanged) {
+      const row = (method) => receipts.find((r) => r.method === method)
+        || receipts[receipts.push({ method, received: 0, refunded: 0, net: 0 }) - 1];
+      row('cash').net = v.round2(row('cash').net - cash_exchanged);
+      row('bank').net = v.round2(row('bank').net + cash_exchanged);
+    }
     const money_in = v.round2(receipts.reduce((a, r) => a + r.net, 0));
 
     const supplier_by_method = db
@@ -431,7 +442,7 @@ function register(router, { db }) {
     return {
       from, to,
       cash_flow: {
-        receipts, money_in, supplier_by_method, supplier_paid, expenses, net,
+        receipts, money_in, cash_exchanged, supplier_by_method, supplier_paid, expenses, net,
         owner_withdrawn: owner_debts.withdrawn, owner_repaid: owner_debts.repaid,
         net_after_owners: v.round2(net - owner_debts.withdrawn + owner_debts.repaid),
       },

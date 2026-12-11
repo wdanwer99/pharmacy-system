@@ -56,6 +56,7 @@ export default async function reports(root) {
           <p class="muted" style="margin-bottom:0"><small>الربح يُحسب عند البيع حتى لو لم يُحصَّل المبلغ بعد (البيع الآجل).</small></p></div></div>
         <div class="card"><header><h3>حركة النقد (الداخل والخارج)</h3></header><div class="card-pad"><dl class="kv">
           ${cf.receipts.map((x) => html`<dt>مستلم — ${RECEIPT_LABELS[x.method] || x.method}</dt><dd>${moneyH(x.net)}</dd>`)}
+          ${cf.cash_exchanged ? html`<dd style="grid-column:1/-1;margin:0"><small class="muted">يشمل كاش مقابل بنكك ${num(cf.cash_exchanged)}: خرج من النقدي ودخل في بنكك</small></dd>` : ''}
           <dt>إجمالي المستلم من العملاء</dt><dd>${moneyH(cf.money_in)}</dd>
           <dt>− مدفوع للموردين</dt><dd>${moneyH(cf.supplier_paid)}</dd>
           <dt>− المصروفات</dt><dd>${moneyH(cf.expenses)}</dd>

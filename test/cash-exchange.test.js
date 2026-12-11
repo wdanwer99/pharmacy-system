@@ -71,6 +71,13 @@ test('with a sale: one Bankak transfer pays the medicines and the cash', async (
   assert.deepEqual([list.summary.count, list.summary.total, list.summary.with_sale], [2, 15000, 1]);
 });
 
+test('finance report: cash for Bankak moves money from the cash line to the Bankak line', async () => {
+  const cf = (await call('admin', 'GET', '/api/reports/finance')).data.cash_flow;
+  const net = (m) => cf.receipts.find((r) => r.method === m)?.net;
+  // So far: 5,000 alone and 10,000 with a 7,000 Bankak sale. No cash sales.
+  assert.deepEqual([cf.cash_exchanged, net('cash'), net('bank'), cf.money_in], [15000, -15000, 22000, 7000]);
+});
+
 test('with a sale it must be paid fully by Bankak, with the digits', async () => {
   assert.equal((await sell({ payment_method: 'cash', cash_out: 1000 })).status, 400);
   assert.equal((await sell({ payment_method: 'split', bank_amount: 3000, cash_out: 1000 })).status, 400);
