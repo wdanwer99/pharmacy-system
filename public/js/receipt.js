@@ -65,14 +65,14 @@ function receiptHtml(sale) {
 </body></html>`.toString();
 }
 
-/** Print through a hidden iframe so the app page stays put. */
-export function printReceipt(sale) {
+/** Print a whole HTML document through a hidden iframe so the app page stays put. */
+export function printDocument(documentHtml) {
   const frame = document.createElement('iframe');
   frame.style.cssText = 'position:fixed;width:0;height:0;border:0;left:-9999px';
   document.body.append(frame);
   const doc = frame.contentDocument;
   doc.open();
-  doc.write(receiptHtml(sale));
+  doc.write(documentHtml);
   doc.close();
   const go = () => {
     frame.contentWindow.focus();
@@ -81,6 +81,10 @@ export function printReceipt(sale) {
   };
   if (doc.readyState === 'complete') setTimeout(go, 50);
   else frame.onload = go;
+}
+
+export function printReceipt(sale) {
+  printDocument(receiptHtml(sale));
 }
 
 export { receiptHtml };
