@@ -6,6 +6,7 @@
 //   expenses           money spent on running the pharmacy
 //   supplier_payments  money paid to suppliers for received purchase orders
 //   cash_exchanges     cash handed out for a Bankak transfer of the same amount
+//   owner_debts        money an admin took from the pharmacy (and paid back): مديونية
 // A row that touches the physical drawer carries the shift it happened in, so the cash
 // that should be in the drawer when a shift closes can be worked out exactly.
 const { HttpError } = require('./http');
@@ -111,8 +112,20 @@ function shiftSummary(db, shift) {
       db.prepare('SELECT COALESCE(SUM(amount), 0) AS v FROM cash_exchanges WHERE shift_id = ?').get(shift.id).v
     ),
   };
+  // Owners' debts: cash an admin took from the drawer during the shift, or paid back into it.
+  // The cash taken at closing (at_close) was counted first, so it is not part of the expected amount.
+  const debts = db
+    .prepare(
+      `SELECT COALESCE(SUM(CASE WHEN kind = 'withdrawal' THEN amount END), 0) AS taken,
+         COALESCE(SUM(CASE WHEN kind = 'repayment' THEN amount END), 0) AS repaid
+       FROM owner_debts WHERE shift_id = ? AND method = 'drawer' AND at_close = 0`
+    )
+    .get(shift.id);
+  s.owner_withdrawals = v.round2(debts.taken);
+  s.owner_repayments = v.round2(debts.repaid);
   s.expected_cash = v.round2(
     s.opening_cash + s.cash_received - s.cash_refunded - s.drawer_expenses - s.drawer_supplier_payments - s.cash_exchanged
+      - s.owner_withdrawals + s.owner_repayments
   );
   return s;
 }

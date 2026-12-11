@@ -59,7 +59,11 @@ export default async function reports(root) {
           <dt>إجمالي المستلم من العملاء</dt><dd>${moneyH(cf.money_in)}</dd>
           <dt>− مدفوع للموردين</dt><dd>${moneyH(cf.supplier_paid)}</dd>
           <dt>− المصروفات</dt><dd>${moneyH(cf.expenses)}</dd>
-          <dt><b>صافي حركة النقد</b></dt><dd class="${cf.net < 0 ? 'text-danger' : 'text-ok'}" style="font-size:1.2rem">${moneyH(cf.net)}</dd></dl>
+          <dt><b>صافي حركة النقد</b></dt><dd class="${cf.net < 0 ? 'text-danger' : 'text-ok'}" style="font-size:1.2rem">${moneyH(cf.net)}</dd>
+          ${cf.owner_withdrawn || cf.owner_repaid ? html`
+            <dt>− سحب الملاك (مديونية)</dt><dd>${moneyH(cf.owner_withdrawn)}</dd>
+            <dt>+ سداد الملاك</dt><dd>${moneyH(cf.owner_repaid)}</dd>
+            <dt><b>الصافي بعد المديونية</b></dt><dd class="${cf.net_after_owners < 0 ? 'text-danger' : 'text-ok'}"><b>${moneyH(cf.net_after_owners)}</b></dd>` : ''}</dl>
           ${cf.supplier_by_method.length ? html`<p class="muted" style="margin-bottom:0"><small>مدفوعات الموردين: ${cf.supplier_by_method.map((x) => `${PAYOUT_LABELS[x.method] || x.method} ${num(x.total)}`).join(' · ')}</small></p>` : ''}</div></div>
         <div class="card"><header><h3>الديون والصندوق</h3></header><div class="card-pad"><dl class="kv">
           <dt>ديون على العملاء (الآن)</dt><dd class="${fin.receivables > 0 ? 'text-warn' : ''}">${moneyH(fin.receivables)}</dd>
@@ -71,6 +75,15 @@ export default async function reports(root) {
           <dt>زيادة الصندوق</dt><dd>${moneyH(fin.shifts.surplus)}</dd></dl>
           <p style="margin-bottom:0"><a href="#/shift">سجل الورديات</a> · <a href="#/expenses">المصروفات</a> · <a href="#/suppliers">الموردون</a></p></div></div>
       </div>
+      ${fin.owner_debts.by_owner.length ? html`<div class="card" style="margin-bottom:16px"><header><h3>المديونية (سحب الملاك والمديرين)</h3><a href="#/debts">التفاصيل</a></header>
+        <div class="table-wrap"><table class="tbl">
+        <thead><tr><th>الشخص</th><th class="num">سحب في الفترة</th><th class="num">سداد في الفترة</th><th class="num">المتبقي عليه الآن</th></tr></thead>
+        <tbody>${fin.owner_debts.by_owner.map((o) => html`<tr><td>${o.full_name}</td><td class="num">${num(o.withdrawn)}</td><td class="num">${num(o.repaid)}</td>
+          <td class="num"><b class="${o.balance > 0 ? 'text-danger' : ''}">${num(o.balance)}</b></td></tr>`)}</tbody>
+        <tfoot><tr><td>المجموع</td><td class="num">${num(fin.owner_debts.withdrawn)}</td><td class="num">${num(fin.owner_debts.repaid)}</td><td class="num">${num(fin.owner_debts.balance)}</td></tr></tfoot>
+        </table></div>
+        <p class="muted card-pad" style="margin:0"><small>المديونية ليست من المصروفات ولا تُخصم من الربح.
+          ${fin.owner_debts.withdrawn ? `السحب في الفترة: من الدرج ${num(fin.owner_debts.withdrawn_drawer)} · بنكك ${num(fin.owner_debts.withdrawn_bank)}` : ''}</small></p></div>` : ''}
       ${fin.expenses_by_category.length ? html`<div class="card" style="margin-bottom:16px"><header><h3>المصروفات حسب البند</h3></header><div class="table-wrap"><table class="tbl">
         <thead><tr><th>البند</th><th class="num">عدد المرات</th><th class="num">المبلغ</th></tr></thead>
         <tbody>${fin.expenses_by_category.map((c) => html`<tr><td>${c.category}</td><td class="num">${c.count}</td><td class="num">${num(c.total)}</td></tr>`)}</tbody>

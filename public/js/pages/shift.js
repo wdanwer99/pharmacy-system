@@ -23,6 +23,8 @@ function breakdown(s, shift) {
     ${line('مصروفات من الدرج', s.drawer_expenses, '− ')}
     ${line('مدفوعات موردين من الدرج', s.drawer_supplier_payments, '− ')}
     ${s.cash_exchanged ? line('كاش مقابل بنكك (خرج من الدرج)', s.cash_exchanged, '− ') : ''}
+    ${s.owner_withdrawals ? line('سحب مديونية من الدرج', s.owner_withdrawals, '− ') : ''}
+    ${s.owner_repayments ? line('سداد مديونية نقداً', s.owner_repayments, '+ ') : ''}
     <dt><b>المتوقع في الدرج</b></dt><dd class="num" style="font-size:1.15rem">${money(s.expected_cash)}</dd>
   </dl>
   <details style="margin-top:12px">
@@ -107,6 +109,10 @@ async function showShift(id) {
             <table class="tbl"><tbody>${d.expenses.map((e) => html`<tr><td>${e.category}</td><td>${e.description || ''}</td><td class="num">${num(e.amount)}</td></tr>`)}</tbody></table>` : ''}
           ${d.supplier_payments.length ? html`<h4 style="margin:14px 0 6px">مدفوعات موردين من الدرج</h4>
             <table class="tbl"><tbody>${d.supplier_payments.map((p) => html`<tr><td>${p.supplier_name}</td><td>أمر شراء ${p.purchase_order_id}</td><td class="num">${num(p.amount)}</td></tr>`)}</tbody></table>` : ''}
+          ${d.owner_debts?.length ? html`<h4 style="margin:14px 0 6px">المديونية (<a href="#/debts" data-close>التفاصيل</a>)</h4>
+            <table class="tbl"><tbody>${d.owner_debts.map((x) => html`<tr><td>${x.owner_name}</td>
+              <td>${x.kind === 'withdrawal' ? (x.at_close ? 'سحب عند الإغلاق' : 'سحب من الدرج') : 'سداد نقداً'}</td>
+              <td class="num ${x.kind === 'withdrawal' ? 'text-danger' : 'text-ok'}">${num(x.amount)}</td></tr>`)}</tbody></table>` : ''}
         </div>
       </div>
       <h4 style="margin:14px 0 6px">حركة المبالغ المستلمة (${d.payments.length})</h4>
@@ -142,7 +148,7 @@ export default async function shiftPage(root) {
   const admin = isAdmin();
 
   async function render() {
-    const { shift, summary, drawer } = await GET('/api/shifts/current');
+    const { shift, summary, drawer, owners = [] } = await GET('/api/shifts/current');
     root.innerHTML = html`
       ${admin && drawer ? drawerCard(drawer) : ''}
       <div class="cards c2">
@@ -163,7 +169,10 @@ export default async function shiftPage(root) {
                 <div class="alert-box">عدّ كل النقد الموجود في الدرج فعلياً وأدخله. ثم أدخل المبلغ الذي ستأخذه من الدرج (إن وُجد)، والباقي يبقى في الدرج للوردية التالية. ${admin ? '' : 'سيظهر لك الفرق بعد الإغلاق.'}</div>
                 <label class="field"><span>النقد المعدود في الدرج *</span><input name="counted_cash" type="text" inputmode="decimal" autocomplete="off" data-money min="0" required style="font-size:1.2rem"></label>
                 <label class="field"><span>المبلغ المأخوذ من الدرج (للمالك / الخزنة / البنك)</span><input name="taken_out" type="text" inputmode="decimal" autocomplete="off" data-money min="0" value="0"></label>
-                <label class="field" id="taken-note" hidden><span>سُلّم إلى</span><input name="taken_out_note" maxlength="200" placeholder="مثال: المالك، الخزنة، إيداع بنكي"></label>
+                <label class="field" id="taken-by" hidden><span>أخذه</span><select name="taken_by">
+                  <option value="">— ليس مديونية (الخزنة، إيداع بنكي…) —</option>
+                  ${owners.map((o) => html`<option value="${o.id}">${o.full_name} — يُسجَّل مديونية عليه</option>`)}</select></label>
+                <label class="field" id="taken-note" hidden><span>ملاحظة عن المبلغ المأخوذ</span><input name="taken_out_note" maxlength="200" placeholder="مثال: الخزنة، إيداع بنكي"></label>
                 <p id="left-preview" class="muted" style="margin-top:0"></p>
                 <label class="field"><span>ملاحظات (سبب الفرق إن وُجد)</span><input name="notes" maxlength="500"></label>
                 <button class="btn primary">إغلاق الوردية</button>
@@ -205,6 +214,7 @@ export default async function shiftPage(root) {
         const counted = plainNumber(closeForm.counted_cash.value);
         const taken = plainNumber(closeForm.taken_out.value);
         $('#taken-note', root).hidden = !(taken > 0);
+        $('#taken-by', root).hidden = !(taken > 0 && owners.length);
         const p = $('#left-preview', root);
         p.className = taken > counted ? 'text-danger' : 'muted';
         p.textContent = closeForm.counted_cash.value === ''
@@ -217,7 +227,9 @@ export default async function shiftPage(root) {
         const d = formData(e.target);
         const counted = plainNumber(d.counted_cash);
         const taken = plainNumber(d.taken_out);
-        const msg = `إغلاق الوردية:\nالمعدود في الدرج ${money(counted)}\nالمأخوذ ${money(taken)}\nيبقى في الدرج ${money(counted - taken)}\nلا يمكن التراجع عن الإغلاق.`;
+        if (!(taken > 0)) delete d.taken_by;
+        const owner = owners.find((o) => String(o.id) === String(d.taken_by));
+        const msg = `إغلاق الوردية:\nالمعدود في الدرج ${money(counted)}\nالمأخوذ ${money(taken)}${owner ? ` — مديونية على ${owner.full_name}` : ''}\nيبقى في الدرج ${money(counted - taken)}\nلا يمكن التراجع عن الإغلاق.`;
         if (!(await confirmDialog(msg, { okText: 'إغلاق الوردية' }))) return;
         busy(e.submitter, async () => {
           const res = await POST('/api/shifts/close', d);

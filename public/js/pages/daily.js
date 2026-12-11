@@ -92,6 +92,8 @@ export default async function daily(root) {
           <dt>دفعات للموردين</dt><dd>${d.supplier_payments.count ? moneyH(d.supplier_payments.total) : '—'}</dd>
           <dt>كاش مقابل بنكك</dt><dd>${d.cash_exchanges.count
             ? html`${moneyH(d.cash_exchanges.total)} <small class="muted">(${num(d.cash_exchanges.count)})</small>` : '—'}</dd>
+          ${d.owner_debts.map((o) => html`${o.withdrawn ? html`<dt>مديونية — سحب ${o.owner_name}</dt><dd class="text-danger">${moneyH(o.withdrawn)}</dd>` : ''}
+            ${o.repaid ? html`<dt>مديونية — سداد ${o.owner_name}</dt><dd class="text-ok">${moneyH(o.repaid)}</dd>` : ''}`)}
           <dt>تالف وإتلاف (بالتكلفة)</dt><dd class="${d.losses.value ? 'text-danger' : ''}">${d.losses.value ? moneyH(d.losses.value) : '—'}</dd>
         </dl></div></div>
 
@@ -127,6 +129,7 @@ export default async function daily(root) {
         ${statCard('النقد في الدرج', n.drawer_cash === null ? '—' : moneyH(n.drawer_cash), { href: '#/shift', sub: n.shift_open ? 'الوردية مفتوحة' : 'الوردية مغلقة' })}
         ${statCard('ديون على العملاء', moneyH(n.receivables), { tone: n.receivables > 0 ? 'warn' : '', href: '#/customers' })}
         ${statCard('مستحق للموردين', moneyH(n.payables), { tone: n.payables > 0 ? 'danger' : '', href: '#/suppliers' })}
+        ${statCard('المديونية على الملاك', moneyH(n.owner_debts), { tone: n.owner_debts > 0 ? 'warn' : '', href: '#/debts' })}
         ${statCard('منتهية الصلاحية', num(n.expired), { tone: n.expired ? 'danger' : '', href: '#/alerts', sub: 'تشغيلات بها كمية' })}
         ${statCard(`تنتهي خلال ${n.critical_days} يوم`, num(n.expiring_soon), { tone: n.expiring_soon ? 'warn' : '', href: '#/alerts' })}
         ${statCard('نافد من المخزون', num(n.out_of_stock), { tone: n.out_of_stock ? 'danger' : '', href: '#/needs' })}

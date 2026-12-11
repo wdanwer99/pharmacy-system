@@ -203,6 +203,17 @@ function register(router, { db, config }) {
         )
         .get(day)
     );
+    // Owners' debts (مديونية) that day, per admin: money taken and paid back. Not an expense.
+    const owner_debts = db
+      .prepare(
+        `SELECT o.full_name AS owner_name,
+           COALESCE(SUM(CASE WHEN d.kind = 'withdrawal' THEN d.amount END),0) AS withdrawn,
+           COALESCE(SUM(CASE WHEN d.kind = 'repayment' THEN d.amount END),0) AS repaid
+         FROM owner_debts d JOIN users o ON o.id = d.owner_id WHERE d.entry_date = :d
+         GROUP BY d.owner_id ORDER BY withdrawn DESC`
+      )
+      .all(day)
+      .map(r2);
     const shifts = db
       .prepare(
         `SELECT sh.id, sh.opened_at, sh.closed_at, sh.expected_cash, sh.counted_cash, sh.difference, sh.opening_difference,
@@ -241,6 +252,9 @@ function register(router, { db, config }) {
         db.prepare("SELECT COALESCE(SUM(total - paid), 0) AS v FROM purchase_orders WHERE status = 'received' AND total - paid > 0.005").get().v
       ),
       drawer_cash: cash.drawerNow(db).cash,
+      owner_debts: v.round2(
+        db.prepare("SELECT COALESCE(SUM(CASE WHEN kind = 'withdrawal' THEN amount ELSE -amount END), 0) AS v FROM owner_debts").get().v
+      ),
       shift_open: !!cash.currentShift(db),
       expired: db.prepare('SELECT COUNT(*) AS n FROM batches WHERE quantity > 0 AND expiry_date < ?').get(today).n,
       expiring_soon: db
@@ -254,7 +268,7 @@ function register(router, { db, config }) {
     const net_profit = v.round2(sales.profit - expenses_total - losses.value);
     return {
       date, sales, yesterday, last_week, received, debt_collected, returns, expenses, expenses_total,
-      supplier_payments, cash_exchanges, losses, net_profit, shifts, by_user, top, now,
+      supplier_payments, cash_exchanges, owner_debts, losses, net_profit, shifts, by_user, top, now,
     };
   });
 

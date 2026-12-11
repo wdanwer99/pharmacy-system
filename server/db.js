@@ -345,6 +345,30 @@ CREATE TABLE IF NOT EXISTS cash_exchanges (
 );
 CREATE INDEX IF NOT EXISTS idx_cash_exchanges_shift ON cash_exchanges(shift_id);
 CREATE INDEX IF NOT EXISTS idx_cash_exchanges_sale ON cash_exchanges(sale_id);
+
+-- Owners' debts (مديونية): money an admin takes from the pharmacy ('withdrawal') and pays back ('repayment').
+-- Not an expense: it does not touch profit. method 'drawer' = cash out of (or back into) the till during a shift
+-- (shift_id), 'bank' = a Bankak transfer. at_close = 1: the cash taken out when the shift was closed (the
+-- shift's taken_out): it was counted before it left, so it does not change the shift's expected cash.
+CREATE TABLE IF NOT EXISTS owner_debts (
+  id INTEGER PRIMARY KEY,
+  owner_id INTEGER NOT NULL REFERENCES users(id),
+  kind TEXT NOT NULL CHECK (kind IN ('withdrawal','repayment')),
+  amount REAL NOT NULL CHECK (amount > 0),
+  method TEXT NOT NULL CHECK (method IN ('drawer','bank')),
+  entry_date TEXT NOT NULL,
+  shift_id INTEGER REFERENCES shifts(id),
+  at_close INTEGER NOT NULL DEFAULT 0,
+  bank_ref TEXT,
+  note TEXT,
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  updated_at TEXT,
+  updated_by INTEGER REFERENCES users(id)
+);
+CREATE INDEX IF NOT EXISTS idx_owner_debts_owner ON owner_debts(owner_id);
+CREATE INDEX IF NOT EXISTS idx_owner_debts_shift ON owner_debts(shift_id);
+CREATE INDEX IF NOT EXISTS idx_owner_debts_date ON owner_debts(entry_date);
 `;
 
 const DEFAULT_SETTINGS = {

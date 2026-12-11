@@ -7,6 +7,7 @@ const { isAdmin } = require('../security');
 const cash = require('../cash');
 const { clearNextPaymentIfSettled } = require('./supplier-accounts');
 const { isSalaryExpense } = require('./salaries');
+const ownerDebts = require('./owner-debts');
 
 function register(router, { db }) {
   const range = (query) => {
@@ -51,6 +52,8 @@ function register(router, { db }) {
       shift,
       drawer,
       summary: admin ? summary : { sales_count: summary.sales_count, opening_cash: summary.opening_cash },
+      // Whoever closes the shift can say which admin took the cash out: it becomes that admin's debt.
+      owners: ownerDebts.activeOwners(db),
     };
   });
 
@@ -74,9 +77,12 @@ function register(router, { db }) {
     const counted = v.money(body.counted_cash, 'المبلغ المعدود في الدرج', { required: true });
     const takenOut = v.money(body.taken_out, 'المبلغ المأخوذ من الدرج');
     if (takenOut > counted) throw bad('المبلغ المأخوذ أكبر من النقد المعدود في الدرج');
-    const takenOutNote = takenOut ? v.text(body.taken_out_note, 'إلى من سُلّم المبلغ', { max: 200 }) : null;
+    let takenOutNote = takenOut ? v.text(body.taken_out_note, 'إلى من سُلّم المبلغ', { max: 200 }) : null;
     const notes = v.text(body.notes, 'ملاحظات', { max: 500 });
     return transaction(db, () => {
+      // Cash handed to an admin is recorded once, as that admin's debt (مديونية), linked to this shift.
+      const owner = takenOut && body.taken_by ? ownerDebts.ownerOf(db, body.taken_by) : null;
+      if (owner) takenOutNote = takenOutNote ? `${owner.full_name} (مديونية) — ${takenOutNote}` : `${owner.full_name} (مديونية)`;
       const open = cash.requireShift(db);
       const summary = cash.shiftSummary(db, open);
       const difference = v.round2(counted - summary.expected_cash);
@@ -84,6 +90,11 @@ function register(router, { db }) {
         `UPDATE shifts SET closed_at = datetime('now','localtime'), closed_by = ?, expected_cash = ?, counted_cash = ?,
            difference = ?, taken_out = ?, taken_out_note = ?, left_in_drawer = ?, notes = ? WHERE id = ?`
       ).run(user.id, summary.expected_cash, counted, difference, takenOut, takenOutNote, v.round2(counted - takenOut), notes, open.id);
+      if (owner) {
+        ownerDebts.recordAtClose(db, {
+          shift_id: open.id, owner_id: owner.id, amount: takenOut, user_id: user.id, note: `أُخذ عند إغلاق الوردية رقم ${open.id}`,
+        });
+      }
       return { shift: loadShift(open.id), summary };
     });
   });
@@ -119,6 +130,12 @@ function register(router, { db }) {
         .prepare(
           `SELECT sp.*, s.name AS supplier_name FROM supplier_payments sp JOIN suppliers s ON s.id = sp.supplier_id
            WHERE sp.shift_id = ? AND sp.method = 'drawer' ORDER BY sp.id`
+        )
+        .all(shift.id),
+      owner_debts: db
+        .prepare(
+          `SELECT d.*, o.full_name AS owner_name FROM owner_debts d JOIN users o ON o.id = d.owner_id
+           WHERE d.shift_id = ? AND d.method = 'drawer' ORDER BY d.id`
         )
         .all(shift.id),
     };
@@ -383,12 +400,42 @@ function register(router, { db }) {
       )
       .get(p);
 
+    // Owners' debts (مديونية): money the admins took and paid back. Cash that left, but not a cost: profit is unchanged.
+    const debts = db
+      .prepare(
+        `SELECT COALESCE(SUM(CASE WHEN kind = 'withdrawal' THEN amount END), 0) AS withdrawn,
+           COALESCE(SUM(CASE WHEN kind = 'repayment' THEN amount END), 0) AS repaid,
+           COALESCE(SUM(CASE WHEN kind = 'withdrawal' AND method = 'drawer' THEN amount END), 0) AS withdrawn_drawer,
+           COALESCE(SUM(CASE WHEN kind = 'withdrawal' AND method = 'bank' THEN amount END), 0) AS withdrawn_bank
+         FROM owner_debts WHERE entry_date BETWEEN :from AND :to`
+      )
+      .get(p);
+    const by_owner = db
+      .prepare(
+        `SELECT o.id, o.full_name,
+           COALESCE(SUM(CASE WHEN d.kind = 'withdrawal' AND d.entry_date BETWEEN :from AND :to THEN d.amount END), 0) AS withdrawn,
+           COALESCE(SUM(CASE WHEN d.kind = 'repayment' AND d.entry_date BETWEEN :from AND :to THEN d.amount END), 0) AS repaid,
+           COALESCE(SUM(CASE WHEN d.kind = 'withdrawal' THEN d.amount ELSE -d.amount END), 0) AS balance
+         FROM owner_debts d JOIN users o ON o.id = d.owner_id GROUP BY o.id ORDER BY balance DESC`
+      )
+      .all(p)
+      .map((o) => ({ ...o, withdrawn: v.round2(o.withdrawn), repaid: v.round2(o.repaid), balance: v.round2(o.balance) }));
+    const owner_debts = {
+      withdrawn: v.round2(debts.withdrawn), repaid: v.round2(debts.repaid),
+      withdrawn_drawer: v.round2(debts.withdrawn_drawer), withdrawn_bank: v.round2(debts.withdrawn_bank),
+      balance: v.round2(by_owner.reduce((a, o) => a + o.balance, 0)),
+      by_owner: by_owner.filter((o) => o.withdrawn || o.repaid || Math.abs(o.balance) > 0.005),
+    };
+    const net = v.round2(money_in - supplier_paid - expenses);
+
     return {
       from, to,
       cash_flow: {
-        receipts, money_in, supplier_by_method, supplier_paid, expenses,
-        net: v.round2(money_in - supplier_paid - expenses),
+        receipts, money_in, supplier_by_method, supplier_paid, expenses, net,
+        owner_withdrawn: owner_debts.withdrawn, owner_repaid: owner_debts.repaid,
+        net_after_owners: v.round2(net - owner_debts.withdrawn + owner_debts.repaid),
       },
+      owner_debts,
       profit: {
         revenue: v.round2(sales.revenue),
         gross_profit: v.round2(sales.gross_profit),
