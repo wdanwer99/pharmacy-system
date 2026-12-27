@@ -82,7 +82,7 @@ export default async function daily(root) {
             ${d.debt_collected.count ? html` <small class="muted">(${num(d.debt_collected.count)} دفعة)</small>` : ''}</dd>
           ${s.discount > 0 ? html`<dt>الخصومات</dt><dd>${moneyH(s.discount)}</dd>` : ''}
           <dt>المرتجعات</dt><dd class="${d.returns.count ? 'text-danger' : ''}">${d.returns.count
-            ? html`${moneyH(d.returns.total)} <small class="muted">(${num(d.returns.count)} فاتورة)</small>` : '—'}</dd>
+            ? html`${moneyH(d.returns.total)} <small class="muted">(${num(d.returns.count)} عملية — مخصومة من مبيعات اليوم)</small>` : '—'}</dd>
         </dl></div></div>
 
         <div class="card"><header><h3>المال الخارج</h3></header><div class="card-pad"><dl class="kv">

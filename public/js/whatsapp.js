@@ -26,11 +26,17 @@ export function saleMessage(sale) {
   if (sale.status === 'returned') lines.push('*فاتورة مرتجعة*');
   lines.push('');
   const items = sale.items.slice(0, 40);
-  for (const i of items) lines.push(`• ${i.name}: ${soldQtyText(i)} × ${num(i.unit_price)} = ${num(i.line_total)}`);
+  for (const i of items) {
+    lines.push(`• ${i.name}: ${soldQtyText(i)} × ${num(i.unit_price)} = ${num(i.line_total)}`);
+    if (i.returned_quantity > 0) lines.push(`   مرتجع: ${soldQtyText({ ...i, quantity: i.returned_quantity })} = -${num(i.returned_total)}`);
+  }
   if (sale.items.length > items.length) lines.push(`… و${sale.items.length - items.length} صنف آخر`);
   lines.push('');
   if (sale.discount > 0) lines.push(`المجموع: ${amount(sale.subtotal)}`, `الخصم: ${amount(sale.discount)}`);
-  lines.push(`*الإجمالي: ${amount(sale.total)}*`);
+  if (sale.returned_total > 0) {
+    lines.push(`الإجمالي قبل الإرجاع: ${amount(sale.total + sale.returned_total)}`, `المرتجع: ${amount(sale.returned_total)}`);
+    lines.push(`*الإجمالي بعد الإرجاع: ${amount(sale.total)}*`);
+  } else lines.push(`*الإجمالي: ${amount(sale.total)}*`);
   lines.push(`طريقة الدفع: ${PAYMENT_LABELS[sale.payment_method] || sale.payment_method}`);
   if (sale.payment_method === 'split') {
     const p = splitParts(sale);

@@ -101,7 +101,7 @@ export default async function reports(root) {
           ${statCard('تكلفة البضاعة المباعة', moneyH(t.cost))}
           ${statCard('الخصومات', moneyH(t.discount))}
           ${statCard('ديون غير محصلة', moneyH(t.unpaid), { tone: t.unpaid > 0 ? 'warn' : '' })}
-          ${statCard('المرتجعات', moneyH(r.returned.total), { sub: `${num(r.returned.count)} فاتورة` })}
+          ${statCard('المرتجعات', moneyH(r.returned.total), { sub: `${num(r.returned.count)} عملية إرجاع · مخصومة من المبيعات يوم الإرجاع` })}
           ${statCard('المشتريات المستلمة', moneyH(r.purchases.total), { sub: `${num(r.purchases.count)} أمر شراء` })}
           ${statCard('التالف والمُتلف', moneyH(r.losses.value), { tone: r.losses.value > 0 ? 'danger' : '', sub: `${num(r.losses.quantity)} وحدة · بالتكلفة` })}
         </div>`)}

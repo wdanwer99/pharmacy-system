@@ -85,7 +85,8 @@ function shiftSummary(db, shift) {
     .all(shift.id);
   const of = (m, k) => receipts.find((r) => r.method === m)?.[k] || 0;
   const sales = db
-    .prepare('SELECT COUNT(*) AS count, COALESCE(SUM(total), 0) AS total FROM sales WHERE shift_id = ?')
+    // What was sold in the shift, before any later returns (total is what is left after them).
+    .prepare('SELECT COUNT(*) AS count, COALESCE(SUM(total + returned_total), 0) AS total FROM sales WHERE shift_id = ?')
     .get(shift.id);
   const credit = db
     .prepare("SELECT COALESCE(SUM(total - paid), 0) AS v FROM sales WHERE shift_id = ? AND status = 'completed'")

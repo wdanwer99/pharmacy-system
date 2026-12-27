@@ -47,7 +47,7 @@ function sectionHtml(id, { r, inv, fin }, top) {
         </div>
         <table class="grid"><tbody>
           <tr><th scope="row">تكلفة البضاعة المباعة</th><td class="n">${amt(t.cost)}</td><th scope="row">الخصومات</th><td class="n">${amt(t.discount)}</td></tr>
-          <tr><th scope="row">ديون غير محصلة (من مبيعات الفترة)</th><td class="n">${amt(t.unpaid)}</td><th scope="row">المرتجعات (${num(r.returned.count)} فاتورة)</th><td class="n">${amt(r.returned.total)}</td></tr>
+          <tr><th scope="row">ديون غير محصلة (من مبيعات الفترة)</th><td class="n">${amt(t.unpaid)}</td><th scope="row">المرتجعات (${num(r.returned.count)} عملية)</th><td class="n">${amt(r.returned.total)}</td></tr>
           <tr><th scope="row">المشتريات المستلمة (${num(r.purchases.count)} أمر)</th><td class="n">${amt(r.purchases.total)}</td><th scope="row">التالف والمُتلف (${num(r.losses.quantity)} وحدة)</th><td class="n">${amt(r.losses.value)}</td></tr>
         </tbody></table>`;
     case 'profit':

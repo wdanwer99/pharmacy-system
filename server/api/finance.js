@@ -5,6 +5,7 @@ const { transaction } = require('../db');
 const v = require('../validate');
 const { isAdmin } = require('../security');
 const cash = require('../cash');
+const { periodSales } = require('../sales-ledger');
 const { clearNextPaymentIfSettled } = require('./supplier-accounts');
 const { isSalaryExpense } = require('./salaries');
 const ownerDebts = require('./owner-debts');
@@ -374,12 +375,9 @@ function register(router, { db }) {
     const expenses = v.round2(expenses_by_category.reduce((a, r) => a + r.total, 0));
 
     // Profit: what was earned on the goods sold, whether or not the cash has been collected yet.
-    const sales = db
-      .prepare(
-        `SELECT COALESCE(SUM(total), 0) AS revenue, COALESCE(SUM(total - cost_total), 0) AS gross_profit
-         FROM sales WHERE status = 'completed' AND date(created_at) BETWEEN :from AND :to`
-      )
-      .get(p);
+    // Items given back are taken off on the day of the return (see sales-ledger.js).
+    const period = periodSales(db, from, to);
+    const sales = { revenue: period.revenue, gross_profit: period.profit };
     const losses = db
       .prepare(
         `SELECT COALESCE(SUM(-a.quantity_change * b.cost_price), 0) AS v

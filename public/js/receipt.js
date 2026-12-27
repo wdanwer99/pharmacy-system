@@ -36,27 +36,30 @@ function receiptHtml(sale) {
     <tr><td>الصيدلي:</td><td style="text-align:left">${sale.user_name || ''}</td></tr>
     ${sale.customer_name ? html`<tr><td>العميل:</td><td style="text-align:left">${sale.customer_name}</td></tr>` : ''}
   </table>
-  ${sale.status === 'returned' ? html`<div class="returned">فاتورة مرتجعة</div>` : ''}
+  ${sale.status === 'returned' ? html`<div class="returned">فاتورة مرتجعة</div>` : sale.returned_total > 0 ? html`<div class="returned">أُرجعت أصناف من هذه الفاتورة</div>` : ''}
   <hr>
   <table>
     <tr><th>الصنف</th><th class="n">الكمية × السعر</th><th class="n">المجموع</th></tr>
     ${sale.items.map(
       (i) => html`<tr><td colspan="3" class="item-name">${i.name}</td></tr>
-        <tr><td></td><td class="n">${soldQtyText(i)} × ${num(i.unit_price)}</td><td class="n">${num(i.line_total)}</td></tr>`
+        <tr><td></td><td class="n">${soldQtyText(i)} × ${num(i.unit_price)}</td><td class="n">${num(i.line_total)}</td></tr>
+        ${i.returned_quantity > 0 ? html`<tr><td>مرتجع</td><td class="n">${soldQtyText({ ...i, quantity: i.returned_quantity })}</td><td class="n">- ${num(i.returned_total)}</td></tr>` : ''}`
     )}
   </table>
   <hr>
   <table class="tot">
     <tr><td>المجموع</td><td class="n">${num(sale.subtotal)} ${cur}</td></tr>
     ${sale.discount > 0 ? html`<tr><td>الخصم</td><td class="n">- ${num(sale.discount)} ${cur}</td></tr>` : ''}
-    <tr class="grand"><td>الإجمالي</td><td class="n">${num(sale.total)} ${cur}</td></tr>
+    ${sale.returned_total > 0 ? html`<tr><td>الإجمالي قبل الإرجاع</td><td class="n">${num(sale.total + sale.returned_total)} ${cur}</td></tr>
+      <tr><td>المرتجع</td><td class="n">- ${num(sale.returned_total)} ${cur}</td></tr>` : ''}
+    <tr class="grand"><td>${sale.returned_total > 0 ? 'الإجمالي بعد الإرجاع' : 'الإجمالي'}</td><td class="n">${num(sale.total)} ${cur}</td></tr>
     <tr><td>طريقة الدفع</td><td style="text-align:left">${PAYMENT_LABELS[sale.payment_method] || sale.payment_method}</td></tr>
     ${sale.payment_method === 'split' ? html`<tr><td>منها ببنكك</td><td class="n">${num(splitParts(sale).bank)} ${cur}</td></tr>
       <tr><td>ونقداً</td><td class="n">${num(splitParts(sale).cash)} ${cur}</td></tr>` : ''}
     <tr><td>المدفوع</td><td class="n">${num(sale.paid + (sale.change_due || 0))} ${cur}</td></tr>
     ${sale.change_due > 0 ? html`<tr><td>الباقي للعميل</td><td class="n">${num(sale.change_due)} ${cur}</td></tr>` : ''}
     ${sale.cash_out > 0 ? html`<tr><td>كاش للعميل مقابل بنكك</td><td class="n">${num(sale.cash_out)} ${cur}</td></tr>
-      <tr><td>إجمالي التحويل ببنكك</td><td class="n">${num(sale.total + sale.cash_out)} ${cur}</td></tr>` : ''}
+      <tr><td>إجمالي التحويل ببنكك</td><td class="n">${num(sale.total + (sale.returned_total || 0) + sale.cash_out)} ${cur}</td></tr>` : ''}
     ${due > 0 ? html`<tr><td><b>المتبقي (دين)</b></td><td class="n"><b>${num(due)} ${cur}</b></td></tr>` : ''}
   </table>
   <hr>

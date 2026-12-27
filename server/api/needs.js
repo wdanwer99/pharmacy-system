@@ -116,7 +116,7 @@ function register(router, { db }) {
                      WHERE i.medicine_id = m.id AND o.status IN ('draft','ordered')), 0) AS on_order_boxes,
            (SELECT n.quantity FROM order_needs n WHERE n.status = 'open' AND n.medicine_id = m.id) AS on_list
          FROM medicines m
-         JOIN (SELECT si.medicine_id, SUM(si.quantity) AS sold FROM sale_items si JOIN sales s ON s.id = si.sale_id
+         JOIN (SELECT si.medicine_id, SUM(si.quantity - si.returned_quantity) AS sold FROM sale_items si JOIN sales s ON s.id = si.sale_id
                WHERE s.status = 'completed' AND date(s.created_at) >= :from GROUP BY si.medicine_id) s ON s.medicine_id = m.id
          WHERE m.active = 1`
       )

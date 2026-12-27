@@ -214,10 +214,17 @@ function register(router, { db, config = {} }) {
     ).run(p);
     db.prepare('UPDATE stock_adjustments SET quantity_change = quantity_change * :n WHERE medicine_id = :id').run(p);
     db.prepare(
-      `UPDATE sale_item_batches SET quantity = quantity * :n
+      `UPDATE sale_item_batches SET quantity = quantity * :n, returned_quantity = returned_quantity * :n
        WHERE sale_item_id IN (SELECT id FROM sale_items WHERE medicine_id = :id AND pack_size = 1)`
     ).run(p);
-    db.prepare('UPDATE sale_items SET quantity = quantity * :n, pack_size = :n WHERE medicine_id = :id AND pack_size = 1').run(p);
+    db.prepare(
+      `UPDATE sale_return_items SET quantity = quantity * :n
+       WHERE sale_item_id IN (SELECT id FROM sale_items WHERE medicine_id = :id AND pack_size = 1)`
+    ).run(p);
+    db.prepare(
+      `UPDATE sale_items SET quantity = quantity * :n, returned_quantity = returned_quantity * :n, pack_size = :n
+       WHERE medicine_id = :id AND pack_size = 1`
+    ).run(p);
     db.prepare('UPDATE purchase_order_items SET pack_size = :n WHERE medicine_id = :id AND pack_size = 1').run(p);
     db.prepare('UPDATE prescription_items SET quantity = quantity * :n WHERE medicine_id = :id').run(p);
   }
@@ -329,7 +336,7 @@ function register(router, { db, config = {} }) {
     med.sold_last_30_days =
       db
         .prepare(
-          `SELECT COALESCE(SUM(si.quantity),0) AS n FROM sale_items si JOIN sales s ON s.id = si.sale_id
+          `SELECT COALESCE(SUM(si.quantity - si.returned_quantity),0) AS n FROM sale_items si JOIN sales s ON s.id = si.sale_id
            WHERE si.medicine_id = ? AND s.status = 'completed' AND s.created_at >= ?`
         )
         .get(med.id, v.today(-30)).n;

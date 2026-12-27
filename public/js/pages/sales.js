@@ -39,7 +39,7 @@ export default async function sales(root) {
           <td><b>${s.invoice_no}</b></td><td>${dateTime(s.created_at)}</td><td>${s.customer_name || html`<span class="muted">—</span>`}</td>
           <td>${s.user_name}</td><td>${PAYMENT_LABELS[s.payment_method]}${s.cash_out > 0 ? html`<br><small class="muted">+ كاش ${num(s.cash_out)}</small>` : ''}</td><td class="num">${s.item_count}</td>
           <td class="num">${moneyH(s.total)}</td>
-          <td>${s.status === 'returned' ? html`<span class="badge danger">مرتجع</span>` : s.total - s.paid > 0.001 ? html`<span class="badge warn">عليه ${num(s.total - s.paid)}</span>` : html`<span class="badge ok">مكتمل</span>`}</td></tr>`).join('')
+          <td>${s.status === 'returned' ? html`<span class="badge danger">مرتجع</span>` : s.returned_total > 0 ? html`<span class="badge warn">مرتجع جزئي</span>${s.total - s.paid > 0.001 ? html` <span class="badge warn">عليه ${num(s.total - s.paid)}</span>` : ''}` : s.total - s.paid > 0.001 ? html`<span class="badge warn">عليه ${num(s.total - s.paid)}</span>` : html`<span class="badge ok">مكتمل</span>`}</td></tr>`).join('')
       : html`<tr><td colspan="8">${empty('لا توجد فواتير في هذه الفترة')}</td></tr>`;
   }
 
