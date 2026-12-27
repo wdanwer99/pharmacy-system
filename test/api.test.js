@@ -268,7 +268,7 @@ test('pharmacist cannot change prices, stock or expiry dates, or see costs', asy
   assert.ok((await call('ph', 'GET', '/api/medicines')).data.every((m) => m.cost_price === undefined));
   assert.equal((await call('ph', 'GET', '/api/medicines/barcode/6281000000011')).data.cost_price, undefined);
   const alerts = (await call('ph', 'GET', '/api/alerts')).data;
-  assert.ok([...alerts.expired, ...alerts.expiring, ...alerts.low_stock].every((x) => x.cost_price === undefined));
+  assert.ok([...alerts.expired, ...alerts.expiring, ...alerts.out_of_stock, ...alerts.low_stock].every((x) => x.cost_price === undefined));
 
   const batchId = med.batches[0].id;
   assert.equal((await call('ph', 'POST', '/api/medicines', { name: 'جديد', sell_price: 5 })).status, 403);

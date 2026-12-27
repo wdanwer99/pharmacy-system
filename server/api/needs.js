@@ -6,7 +6,7 @@ const { HttpError, bad, notFound } = require('../http');
 const { transaction } = require('../db');
 const v = require('../validate');
 const { hideCosts } = require('../security');
-const { STOCK_SELECT, packSize } = require('./inventory');
+const { STOCK_SELECT, packSize, suggestedBoxes } = require('./inventory');
 
 function register(router, { db }) {
   const LIST_SQL = `
@@ -86,14 +86,9 @@ function register(router, { db }) {
          ORDER BY name COLLATE NOCASE`
       )
       .all({ today: v.today() });
-    const lastReceived = db.prepare(
-      'SELECT initial_quantity FROM batches WHERE medicine_id = ? AND initial_quantity > 0 ORDER BY id DESC LIMIT 1'
-    );
     transaction(db, () => {
       for (const m of low) {
-        const strips =
-          m.min_stock > 0 ? Math.max(m.min_stock * 2 - Math.max(m.stock, 0), 1) : lastReceived.get(m.id)?.initial_quantity || 1;
-        const quantity = Math.max(Math.ceil(strips / packSize(m)), 1);
+        const quantity = suggestedBoxes(db, m);
         const note = m.stock <= 0 ? 'نفد من المخزون' : `مخزون منخفض (${m.stock} من ${m.min_stock})`;
         addNeed({ medicine_id: m.id, name: m.name, quantity, note, user_id: user.id });
       }

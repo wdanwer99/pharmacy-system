@@ -22,6 +22,18 @@ const blank = (x) => x == null || String(x).trim() === '';
 const packSize = (m) => (m && m.pack_size > 1 ? m.pack_size : 1);
 
 /**
+ * Boxes to order for a medicine that is low or out (m has stock, min_stock, pack_size): up to twice the
+ * minimum, or what was last received when no minimum is set. Used by the next order list and the alerts page.
+ */
+function suggestedBoxes(db, m) {
+  const strips = m.min_stock > 0
+    ? Math.max(m.min_stock * 2 - Math.max(m.stock, 0), 1)
+    : db.prepare('SELECT initial_quantity FROM batches WHERE medicine_id = ? AND initial_quantity > 0 ORDER BY id DESC LIMIT 1')
+      .get(m.id)?.initial_quantity || 1;
+  return Math.max(Math.ceil(strips / packSize(m)), 1);
+}
+
+/**
  * Medicine fields from a request. Stock, sell_price, cost_price and min_stock are per strip (the smallest
  * unit sold). A medicine with boxes (pack_size > 1) also has pack_price, the price of a whole box; its strip
  * price defaults to box price ÷ strips. pack_cost_price, when given, is the purchase price of a whole box.
@@ -902,30 +914,130 @@ function register(router, { db, config = {} }) {
   });
 
   // Alerts used by the dashboard and the alerts page.
-  router.get('/api/alerts', 'user', ({ user }) => {
+  /**
+   * What the alerts page lists, in its order: out of stock, low stock, expired batches still on the shelf, and
+   * batches expiring within expiry_alert_days. The sidebar badge counts the same items (see /api/alert-keys).
+   */
+  function alertLists() {
     const days = Number(db.prepare("SELECT value FROM settings WHERE key = 'expiry_alert_days'").get()?.value) || 90;
     const today = v.today();
-    const limit = v.today(days);
     const expired = db
       .prepare(
-        `SELECT b.*, m.name, m.barcode, m.unit, m.pack_size FROM batches b JOIN medicines m ON m.id = b.medicine_id
+        `SELECT b.*, m.name, m.barcode, m.unit, m.pack_size, CAST(julianday(?) - julianday(b.expiry_date) AS INTEGER) AS days_ago
+         FROM batches b JOIN medicines m ON m.id = b.medicine_id
          WHERE b.quantity > 0 AND b.expiry_date < ? ORDER BY b.expiry_date`
       )
-      .all(today);
+      .all(today, today);
     const expiring = db
       .prepare(
         `SELECT b.*, m.name, m.barcode, m.unit, m.pack_size, CAST(julianday(b.expiry_date) - julianday(?) AS INTEGER) AS days_left
          FROM batches b JOIN medicines m ON m.id = b.medicine_id
          WHERE b.quantity > 0 AND b.expiry_date >= ? AND b.expiry_date <= ? ORDER BY b.expiry_date`
       )
-      .all(today, today, limit);
-    const low_stock = db
+      .all(today, today, v.today(days));
+    // Medicines that ran out after being stocked come before ones never received.
+    const short = db
       .prepare(
-        `SELECT * FROM (SELECT ${STOCK_SELECT} FROM medicines m WHERE m.active = 1)
-         WHERE stock <= min_stock AND (min_stock > 0 OR stock <= 0) ORDER BY stock, name`
+        `SELECT *, EXISTS (SELECT 1 FROM batches b WHERE b.medicine_id = x.id) AS was_stocked
+         FROM (SELECT ${STOCK_SELECT} FROM medicines m WHERE m.active = 1) x
+         WHERE stock <= min_stock AND (min_stock > 0 OR stock <= 0)
+         ORDER BY (stock > 0), was_stocked DESC, stock, name COLLATE NOCASE`
       )
       .all({ today });
-    return { days, expired: hideCosts(user, expired), expiring: hideCosts(user, expiring), low_stock: hideCosts(user, low_stock) };
+    return {
+      days, expired, expiring,
+      out_of_stock: short.filter((m) => m.stock <= 0),
+      low_stock: short.filter((m) => m.stock > 0),
+    };
+  }
+
+  router.get('/api/alerts', 'user', ({ user }) => {
+    const lists = alertLists();
+    const admin = user.role === 'admin';
+    // How fast each medicine sells (strips, last 30 days, returns taken off), who supplied it last,
+    // and whether it is already on the next order list or an open purchase order.
+    const sold = new Map(
+      db.prepare(
+        `SELECT si.medicine_id, SUM(si.quantity - si.returned_quantity) AS n FROM sale_items si JOIN sales s ON s.id = si.sale_id
+         WHERE s.status = 'completed' AND s.created_at >= ? GROUP BY si.medicine_id`
+      ).all(v.today(-30)).map((r) => [r.medicine_id, r.n])
+    );
+    const lastSupply = db.prepare(
+      `SELECT su.id AS supplier_id, su.name AS supplier_name, po.received_date,
+         (SELECT i.cost_price FROM purchase_order_items i WHERE i.purchase_order_id = po.id AND i.medicine_id = b.medicine_id LIMIT 1) AS box_cost
+       FROM batches b JOIN purchase_orders po ON po.id = b.purchase_order_id JOIN suppliers su ON su.id = po.supplier_id
+       WHERE b.medicine_id = ? ORDER BY b.id DESC LIMIT 1`
+    );
+    const batchSupplier = db.prepare(
+      `SELECT su.id AS supplier_id, su.name AS supplier_name FROM purchase_orders po JOIN suppliers su ON su.id = po.supplier_id
+       WHERE po.id = ?`
+    );
+    const onList = new Map(
+      db.prepare("SELECT medicine_id, quantity FROM order_needs WHERE status = 'open' AND medicine_id IS NOT NULL")
+        .all().map((r) => [r.medicine_id, r.quantity])
+    );
+    const onOrder = new Map(
+      db.prepare(
+        `SELECT i.medicine_id, SUM(i.quantity) AS boxes FROM purchase_order_items i JOIN purchase_orders o ON o.id = i.purchase_order_id
+         WHERE o.status IN ('draft','ordered') GROUP BY i.medicine_id`
+      ).all().map((r) => [r.medicine_id, r.boxes])
+    );
+    const supply = (medicineId) => {
+      const s = lastSupply.get(medicineId);
+      if (!s) return null;
+      if (!admin) delete s.box_cost;
+      return s;
+    };
+    const medRow = (m) => {
+      const sold_30 = sold.get(m.id) || 0;
+      return {
+        id: m.id, name: m.name, barcode: m.barcode, unit: m.unit, pack_size: m.pack_size,
+        stock: m.stock, min_stock: m.min_stock, was_stocked: m.was_stocked, nearest_expiry: m.nearest_expiry,
+        sold_30,
+        // Days the stock lasts at the last 30 days' pace (null: nothing sold).
+        days_cover: sold_30 > 0 ? Math.floor(Math.max(m.stock, 0) / (sold_30 / 30)) : null,
+        last_supply: supply(m.id),
+        on_list: onList.get(m.id) ?? null,
+        on_order: onOrder.get(m.id) ?? null,
+        suggested: suggestedBoxes(db, m),
+      };
+    };
+    const batchRow = (b) => {
+      const sold_30 = sold.get(b.medicine_id) || 0;
+      const row = {
+        batch_id: b.id, medicine_id: b.medicine_id, name: b.name, barcode: b.barcode, unit: b.unit, pack_size: b.pack_size,
+        batch_no: b.batch_no, expiry_date: b.expiry_date, quantity: b.quantity, days_left: b.days_left, days_ago: b.days_ago,
+        received_at: b.received_at, sold_30,
+        supplier: b.purchase_order_id ? batchSupplier.get(b.purchase_order_id) || null : null,
+      };
+      if (b.days_left != null) {
+        // Strips likely sold before it expires at the last 30 days' pace, if every sale took this batch.
+        row.sells_before_expiry = Math.floor((sold_30 / 30) * b.days_left);
+      }
+      return row;
+    };
+    return {
+      days: lists.days,
+      out_of_stock: lists.out_of_stock.map(medRow),
+      low_stock: lists.low_stock.map(medRow),
+      expired: lists.expired.map(batchRow),
+      expiring: lists.expiring.map(batchRow),
+    };
+  });
+
+  // Ids of what the alerts page and the next order list show, for the sidebar badges: each browser counts
+  // only the ids it has not seen since that page was last opened.
+  router.get('/api/alert-keys', 'user', () => {
+    const l = alertLists();
+    return {
+      alerts: [
+        ...l.out_of_stock.map((m) => `o:${m.id}`),
+        ...l.low_stock.map((m) => `l:${m.id}`),
+        ...l.expired.map((b) => `x:${b.id}`),
+        ...l.expiring.map((b) => `s:${b.id}`),
+      ],
+      needs: db.prepare("SELECT id FROM order_needs WHERE status = 'open' ORDER BY id").all().map((r) => `n:${r.id}`),
+    };
   });
 
   // Problems that need someone to act now; the app shows them as floating notifications.
@@ -974,4 +1086,4 @@ function register(router, { db, config = {} }) {
   return { addBatch, reprice };
 }
 
-module.exports = { register, STOCK_SELECT, packSize };
+module.exports = { register, STOCK_SELECT, packSize, suggestedBoxes };

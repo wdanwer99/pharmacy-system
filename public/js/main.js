@@ -1,36 +1,50 @@
 // App shell: login, navigation and hash-based routing.
 import { state, GET, bgGET, POST, html, $, $$, formData, busy, showError, toast, ROLE_LABELS, setTitle, installMoneyInputs } from './core.js';
 import { icon } from './icons.js';
-import { isBadgeSeen, markBadgeSeen, refreshCritical, clearCritical } from './notifications.js';
+import { updateBadge, markBadgeSeen, showCriticalOnce, resetCritical, clearCritical } from './notifications.js';
 import { startSessionWatch, stopSessionWatch } from './session.js';
 import { installPasswordToggles } from './password-toggle.js';
 
-// Badges that count as read once opened; they stay hidden until the next day.
+// Badges that count only new items: opening the page marks what is listed as seen (see notifications.js).
 const READ_ON_OPEN = ['alerts', 'needs'];
 
+// Sidebar groups, by what the user is doing, in the order they appear.
+const NAV_GROUPS = {
+  sell: 'البيع',
+  stock: 'المخزون والشراء',
+  money: 'الصندوق والمال',
+  reports: 'التقارير',
+  admin: 'الإدارة',
+};
+
 // `id` of a non-admin entry is what the admin can hide from pharmacists (PHARMACIST_PAGES in server/api/auth.js).
+// Entries of a group stay together; the group title shows only when the user can see one of its pages.
 export const NAV = [
-  { id: 'dashboard', href: '#/', label: 'الرئيسية', icon: 'home' },
-  { id: 'pos', href: '#/pos', label: 'نقطة البيع', icon: 'pos', key: 'F2' },
-  { id: 'scanner', href: '#/scanner', label: 'ماسح الهاتف', icon: 'barcode' },
-  { id: 'shift', href: '#/shift', label: 'الوردية والصندوق', icon: 'cash' },
-  { id: 'medicines', href: '#/medicines', label: 'الأدوية والمخزون', icon: 'pill' },
-  { id: 'alerts', href: '#/alerts', label: 'التنبيهات', icon: 'alert', badge: 'alerts' },
-  { id: 'needs', href: '#/needs', label: 'الطلبية القادمة', icon: 'list', badge: 'needs' },
-  { id: 'sales', href: '#/sales', label: 'الفواتير', icon: 'receipt' },
-  { id: 'prescriptions', href: '#/prescriptions', label: 'الوصفات الطبية', icon: 'rx', badge: 'rx' },
-  { id: 'customers', href: '#/customers', label: 'العملاء', icon: 'users' },
-  { id: 'suppliers', href: '#/suppliers', label: 'الموردون', icon: 'truck' },
-  { id: 'purchases', href: '#/purchases', label: 'أوامر الشراء', icon: 'cart' },
-  { href: '#/daily', label: 'ملخص اليوم', icon: 'chart', admin: true },
-  { href: '#/bank', label: 'تحويلات بنكك', icon: 'bank', admin: true },
-  { href: '#/exchanges', label: 'الكاش مقابل بنكك', icon: 'exchange', admin: true },
-  { href: '#/expenses', label: 'المصروفات', icon: 'wallet', admin: true },
-  { href: '#/debts', label: 'المديونية', icon: 'debt', admin: true },
-  { href: '#/salaries', label: 'الرواتب والسلف', icon: 'payroll', admin: true },
-  { href: '#/reports', label: 'التقارير', icon: 'chart', admin: true },
-  { href: '#/users', label: 'المستخدمون', icon: 'user', admin: true },
-  { href: '#/settings', label: 'الإعدادات والنسخ الاحتياطي', icon: 'settings', admin: true },
+  { id: 'dashboard', href: '#/', label: 'الرئيسية', icon: 'home', group: 'sell' },
+  { id: 'pos', href: '#/pos', label: 'نقطة البيع', icon: 'pos', key: 'F2', group: 'sell' },
+  { id: 'scanner', href: '#/scanner', label: 'ماسح الهاتف', icon: 'barcode', group: 'sell' },
+  { id: 'sales', href: '#/sales', label: 'الفواتير', icon: 'receipt', group: 'sell' },
+  { id: 'prescriptions', href: '#/prescriptions', label: 'الوصفات الطبية', icon: 'rx', badge: 'rx', group: 'sell' },
+  { id: 'customers', href: '#/customers', label: 'العملاء', icon: 'users', group: 'sell' },
+
+  { id: 'medicines', href: '#/medicines', label: 'الأدوية والمخزون', icon: 'pill', group: 'stock' },
+  { id: 'alerts', href: '#/alerts', label: 'التنبيهات', icon: 'alert', badge: 'alerts', group: 'stock' },
+  { id: 'needs', href: '#/needs', label: 'الطلبية القادمة', icon: 'list', badge: 'needs', group: 'stock' },
+  { id: 'purchases', href: '#/purchases', label: 'أوامر الشراء', icon: 'cart', group: 'stock' },
+  { id: 'suppliers', href: '#/suppliers', label: 'الموردون', icon: 'truck', group: 'stock' },
+
+  { id: 'shift', href: '#/shift', label: 'الوردية والصندوق', icon: 'cash', group: 'money' },
+  { href: '#/bank', label: 'تحويلات بنكك', icon: 'bank', admin: true, group: 'money' },
+  { href: '#/exchanges', label: 'الكاش مقابل بنكك', icon: 'exchange', admin: true, group: 'money' },
+  { href: '#/expenses', label: 'المصروفات', icon: 'wallet', admin: true, group: 'money' },
+  { href: '#/debts', label: 'المديونية', icon: 'debt', admin: true, group: 'money' },
+  { href: '#/salaries', label: 'الرواتب والسلف', icon: 'payroll', admin: true, group: 'money' },
+
+  { href: '#/daily', label: 'ملخص اليوم', icon: 'calendar', admin: true, group: 'reports' },
+  { href: '#/reports', label: 'التقارير', icon: 'chart', admin: true, group: 'reports' },
+
+  { href: '#/users', label: 'المستخدمون', icon: 'user', admin: true, group: 'admin' },
+  { href: '#/settings', label: 'الإعدادات والنسخ الاحتياطي', icon: 'settings', admin: true, group: 'admin' },
 ];
 
 const ROUTES = [
@@ -91,11 +105,17 @@ const currentPath = () => location.hash.replace(/^#/, '').split('?')[0] || '/';
 function renderNav() {
   const nav = $('#sidebar nav');
   if (!nav) return;
-  nav.innerHTML = html`${visibleNav().map(
-    (n) => html`<a href="${n.href}" data-nav>${icon(n.icon)}<span>${n.label}</span>
-      ${n.badge ? html`<em class="nav-badge" data-badge="${n.badge}" hidden></em>` : ''}
-      ${n.key ? html`<kbd>${n.key}</kbd>` : ''}</a>`
-  )}`;
+  const items = visibleNav();
+  nav.innerHTML = html`${Object.entries(NAV_GROUPS).map(([g, title]) => {
+    const pages = items.filter((n) => n.group === g);
+    if (!pages.length) return '';
+    return html`<div class="nav-group" role="group" aria-label="${title}"><h4 class="nav-group-title">${title}</h4>
+      ${pages.map(
+        (n) => html`<a href="${n.href}" data-nav>${icon(n.icon)}<span>${n.label}</span>
+          ${n.badge ? html`<em class="nav-badge" data-badge="${n.badge}" hidden></em>` : ''}
+          ${n.key ? html`<kbd>${n.key}</kbd>` : ''}</a>`
+      )}</div>`;
+  })}`;
 }
 
 function markActive(path) {
@@ -152,6 +172,7 @@ function renderLogin(message = '') {
     busy(e.submitter, async () => {
       const { user } = await POST('/api/login', formData(e.target));
       state.user = user;
+      resetCritical(); // a new login: show the floating notifications once
       await boot();
     });
   });
@@ -232,19 +253,18 @@ function tickClock() {
 setInterval(tickClock, 30000);
 
 export async function refreshBadges() {
-  refreshCritical();
+  showCriticalOnce();
   try {
-    const d = await bgGET('/api/dashboard');
-    const set = (k, n) => {
-      const el = $(`[data-badge="${k}"]`);
-      if (el) {
-        el.textContent = n;
-        el.hidden = !n || (READ_ON_OPEN.includes(k) && isBadgeSeen(k));
-      }
-    };
-    set('alerts', d.counts.expired + d.counts.expiring + d.counts.low_stock);
-    set('rx', d.counts.pending_prescriptions);
-    set('needs', d.counts.order_needs);
+    const [d, keys] = await Promise.all([bgGET('/api/dashboard'), bgGET('/api/alert-keys')]);
+    const rx = $('[data-badge="rx"]');
+    if (rx) {
+      rx.textContent = d.counts.pending_prescriptions;
+      rx.hidden = !d.counts.pending_prescriptions;
+    }
+    // Alerts and the next order list count only items that are new since the page was last opened.
+    const path = currentPath();
+    updateBadge('alerts', keys.alerts, path === '/alerts');
+    updateBadge('needs', keys.needs, path === '/needs');
   } catch {}
 }
 setInterval(() => state.user && refreshBadges(), 5 * 60 * 1000);
