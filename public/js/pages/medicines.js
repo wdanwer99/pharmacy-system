@@ -835,6 +835,17 @@ function priceCell(m) {
     <div class="muted"><small>شراء العلبة: ${num(m.cost_price * n)}</small></div>`;
 }
 
+// The list's search, filter and page are kept in its address (and for this tab), so coming back from a
+// medicine — with the browser's back button or the medicine's "رجوع" button — shows the same list again.
+const LIST_KEY = 'pharmacy:medicines-list';
+export function medicinesListHref() {
+  try {
+    const saved = sessionStorage.getItem(LIST_KEY);
+    if (saved && /^#\/medicines(\?|$)/.test(saved)) return saved;
+  } catch {}
+  return '#/medicines';
+}
+
 export default async function medicines(root) {
   setHeader('الأدوية والمخزون', html`
     ${isAdmin() ? html`<button class="btn primary" id="add">${icon('plus')} إضافة دواء</button>
@@ -848,9 +859,9 @@ export default async function medicines(root) {
 
   const params = new URLSearchParams(location.hash.split('?')[1] || '');
   let filter = params.get('filter') || '';
-  let q = '';
+  let q = params.get('q') || '';
   let rows = [];
-  let page = 1;
+  let page = Math.max(1, Math.floor(Number(params.get('page'))) || 1);
   const listQuery = () => ({ q, filter, inactive: $('#inactive', root).checked ? '1' : '' });
 
   root.innerHTML = html`
@@ -866,6 +877,18 @@ export default async function medicines(root) {
       <thead><tr><th>الاسم</th><th>الباركود</th><th>التصنيف</th><th class="num">سعر البيع</th><th class="num">المخزون</th><th>أقرب انتهاء</th><th></th></tr></thead>
       <tbody id="rows"></tbody></table></div></div>
     <div class="pager" id="pager"></div>`;
+  $('#q', root).value = q;
+  $('#inactive', root).checked = params.get('inactive') === '1';
+
+  function saveListState() {
+    // Only while this list is still the page on screen (the answer may arrive after the user moved on).
+    if (location.hash.split('?')[0] !== '#/medicines') return;
+    const addr = '#/medicines' + qs({ ...listQuery(), page: page > 1 ? page : '' });
+    if (location.hash !== addr) history.replaceState(null, '', addr);
+    try {
+      sessionStorage.setItem(LIST_KEY, addr);
+    } catch {}
+  }
 
   // Search, filters and the "show inactive" box start again from page 1.
   const reload = () => {
@@ -882,6 +905,7 @@ export default async function medicines(root) {
     }
     rows = res.rows;
     page = res.page;
+    saveListState();
     $$filters();
     $('#count', root).textContent = `${res.total} صنف`;
     $('#pager', root).innerHTML = pager(res);

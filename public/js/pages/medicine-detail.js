@@ -4,7 +4,7 @@ import {
   expiryBadge, dateTime, today, empty, packOf, stockText, stripName, BOX, pricingLabel, markupOf, defaultMarkup, roundPrice, roundPriceInputs, priceRoundHint,
 } from '../core.js';
 import { setHeader, refreshBadges } from '../main.js';
-import { openMedicineForm } from './medicines.js';
+import { openMedicineForm, medicinesListHref } from './medicines.js';
 import { icon } from '../icons.js';
 
 export default async function medicineDetail(root, [id]) {
@@ -18,7 +18,7 @@ export default async function medicineDetail(root, [id]) {
         <button class="btn" id="edit">تعديل البيانات</button>
         <button class="btn danger-outline" id="toggle">${m.active ? 'إيقاف الصنف' : 'تفعيل الصنف'}</button>` : ''}
       <button class="btn" id="add-need">${icon('list')} إضافة للطلبية القادمة</button>
-      <a class="btn" href="#/medicines">رجوع</a>`);
+      <a class="btn" href="${medicinesListHref()}">رجوع</a>`);
 
     root.innerHTML = html`
       <div class="stats">
@@ -108,7 +108,7 @@ export default async function medicineDetail(root, [id]) {
         if (!(await confirmDialog(`إيقاف "${m.name}"؟ لن يظهر في البحث ونقطة البيع، ويمكن تفعيله لاحقاً.`, { danger: true, okText: 'إيقاف' }))) return;
         await PUT('/api/medicines/' + m.id, { ...m, active: false });
         toast('تم إيقاف الصنف');
-        location.hash = '#/medicines';
+        location.hash = medicinesListHref();
       } else {
         await PUT('/api/medicines/' + m.id, { ...m, active: true });
         render();
