@@ -260,19 +260,26 @@ export function modal({ title, body, wide = false, onMount, actions }) {
     document.removeEventListener('keydown', onKey, true);
     prevFocus?.focus?.();
   };
+  // Once something was typed, only ✕ / cancel / save close the dialog: Esc (often pressed to hide a field's
+  // suggestion list or date picker) and clicks outside would throw the entry away.
+  let dirty = false;
+  wrap.addEventListener('input', () => (dirty = true));
+  wrap.addEventListener('change', () => (dirty = true));
   const onKey = (e) => {
-    if (e.key === 'Escape' && document.body.lastElementChild === wrap) {
+    if (e.key === 'Escape' && document.body.lastElementChild === wrap && !dirty) {
       e.stopPropagation();
       close();
     }
   };
   document.addEventListener('keydown', onKey, true);
-  wrap.addEventListener('mousedown', (e) => {
-    if (e.target === wrap) wrap.dataset.downOutside = '1';
-  });
+  // Close on the backdrop only when the press both started and ended on it (not a drag into or out of the dialog).
+  let downOutside = false;
+  let upOutside = false;
+  wrap.addEventListener('mousedown', (e) => (downOutside = e.target === wrap));
+  wrap.addEventListener('mouseup', (e) => (upOutside = e.target === wrap));
   wrap.addEventListener('click', (e) => {
-    if (e.target.closest('[data-close]') || (e.target === wrap && wrap.dataset.downOutside)) close();
-    delete wrap.dataset.downOutside;
+    if (e.target.closest('[data-close]') || (e.target === wrap && downOutside && upOutside && !dirty)) close();
+    downOutside = upOutside = false;
   });
   document.body.append(wrap);
   const root = $('.modal', wrap);
