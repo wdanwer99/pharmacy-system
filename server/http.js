@@ -19,19 +19,22 @@ class Router {
   }
   /**
    * Register a route. `access` is 'public', 'user' (any logged-in user) or 'admin'.
-   * Path params use `:name` syntax.
+   * Path params use `:name` syntax. `upload` = { limit }: the body is a file (application/octet-stream),
+   * handed to the handler as a Buffer in `body`, instead of JSON.
    */
-  add(method, pattern, access, handler) {
+  add(method, pattern, access, handler, upload = null) {
     const keys = [];
     const re = new RegExp(
       '^' + pattern.replace(/:([a-zA-Z_]+)/g, (_, k) => (keys.push(k), '([^/]+)')) + '/?$'
     );
-    this.routes.push({ method, pattern, re, keys, access, handler });
+    this.routes.push({ method, pattern, re, keys, access, handler, upload });
   }
   get(p, a, h) { this.add('GET', p, a, h); }
   post(p, a, h) { this.add('POST', p, a, h); }
   put(p, a, h) { this.add('PUT', p, a, h); }
   del(p, a, h) { this.add('DELETE', p, a, h); }
+  /** POST of one whole file of at most `limit` bytes. */
+  upload(p, a, limit, h) { this.add('POST', p, a, h, { limit }); }
 
   match(method, pathname) {
     let pathMatched = false;
@@ -52,7 +55,8 @@ class Router {
   }
 }
 
-function readJson(req, limit = 2 * 1024 * 1024) {
+/** The whole request body as a Buffer; refused with 413 past `limit` bytes. */
+function readBody(req, limit) {
   return new Promise((resolve, reject) => {
     let size = 0;
     const chunks = [];
@@ -63,20 +67,23 @@ function readJson(req, limit = 2 * 1024 * 1024) {
         req.destroy();
       } else chunks.push(c);
     });
-    req.on('end', () => {
-      if (!chunks.length) return resolve({});
-      let data;
-      try {
-        data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-      } catch {
-        return reject(bad('صيغة البيانات غير صحيحة'));
-      }
-      // Handlers read fields off the body, so it must be a JSON object.
-      if (data === null || typeof data !== 'object' || Array.isArray(data)) return reject(bad('صيغة البيانات غير صحيحة'));
-      resolve(data);
-    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
     req.on('error', reject);
   });
+}
+
+async function readJson(req, limit = 2 * 1024 * 1024) {
+  const buf = await readBody(req, limit);
+  if (!buf.length) return {};
+  let data;
+  try {
+    data = JSON.parse(buf.toString('utf8'));
+  } catch {
+    throw bad('صيغة البيانات غير صحيحة');
+  }
+  // Handlers read fields off the body, so it must be a JSON object.
+  if (data === null || typeof data !== 'object' || Array.isArray(data)) throw bad('صيغة البيانات غير صحيحة');
+  return data;
 }
 
 function sendJson(res, status, data, headers = {}) {
@@ -131,4 +138,4 @@ function parseCookies(header = '') {
   return out;
 }
 
-module.exports = { HttpError, bad, notFound, Router, readJson, sendJson, serveStatic, parseCookies };
+module.exports = { HttpError, bad, notFound, Router, readBody, readJson,sendJson, serveStatic, parseCookies };

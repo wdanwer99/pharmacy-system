@@ -1,7 +1,7 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
-const { Router, HttpError, readJson, sendJson, serveStatic, parseCookies } = require('./http');
+const { Router, HttpError, readBody, readJson, sendJson, serveStatic, parseCookies } = require('./http');
 const auth = require('./api/auth');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
@@ -45,8 +45,14 @@ function createApp({ db, config }) {
       if (!m) throw new HttpError(404, 'المسار غير موجود');
       if (m.methodNotAllowed) throw new HttpError(405, 'Method not allowed');
 
-      // Writes must be JSON: blocks cross-site form posts (CSRF) on top of SameSite cookies.
-      if (req.method !== 'GET' && !String(req.headers['content-type'] || '').includes('application/json')) {
+      // Writes must be JSON, and file uploads application/octet-stream: a cross-site form can send neither,
+      // which blocks CSRF on top of SameSite cookies.
+      const { upload } = m.route;
+      const contentType = String(req.headers['content-type'] || '');
+      if (upload && !contentType.startsWith('application/octet-stream')) {
+        throw new HttpError(415, 'Content-Type must be application/octet-stream');
+      }
+      if (!upload && req.method !== 'GET' && !contentType.includes('application/json')) {
         throw new HttpError(415, 'Content-Type must be application/json');
       }
 
@@ -62,7 +68,7 @@ function createApp({ db, config }) {
         throw new HttpError(403, 'يجب تغيير كلمة المرور أولاً');
       }
 
-      const body = req.method === 'GET' ? {} : await readJson(req);
+      const body = upload ? await readBody(req, upload.limit) : req.method === 'GET' ? {} : await readJson(req);
       const cookies = [];
       const result = await m.route.handler({
         req,

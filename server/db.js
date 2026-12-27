@@ -539,4 +539,28 @@ function transaction(db, fn) {
   }
 }
 
-module.exports = { openDatabase, transaction };
+/**
+ * A handle that always points at the current connection, so restoring a backup (backup.restoreDatabase)
+ * can replace the connection while the server runs. `db` is used like the connection itself. Code that
+ * kept a prepared statement across requests would keep the old connection, so statements are prepared per use.
+ */
+function swappableDatabase(initial) {
+  let current = initial;
+  const db = new Proxy(
+    {},
+    {
+      get(_, prop) {
+        const value = current[prop];
+        return typeof value === 'function' ? value.bind(current) : value;
+      },
+    }
+  );
+  return {
+    db,
+    swap(next) {
+      current = next;
+    },
+  };
+}
+
+module.exports = { openDatabase, transaction, swappableDatabase };
