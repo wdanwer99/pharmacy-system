@@ -4,6 +4,7 @@ const { bad, notFound } = require('../http');
 const v = require('../validate');
 const backup = require('../backup');
 const cash = require('../cash');
+const { LEDGER, ITEM_LEDGER, periodSales, periodReturns } = require('../sales-ledger');
 
 const RESTORE_WORD = 'استعادة';
 
@@ -17,12 +18,7 @@ function register(router, { db, config }) {
 
   router.get('/api/dashboard', 'user', ({ user }) => {
     const today = v.today();
-    const t = db
-      .prepare(
-        `SELECT COUNT(*) AS count, COALESCE(SUM(total),0) AS revenue, COALESCE(SUM(total - cost_total),0) AS profit
-         FROM sales WHERE status = 'completed' AND date(created_at) = ?`
-      )
-      .get(today);
+    const t = periodSales(db, today, today);
     const days = Number(db.prepare("SELECT value FROM settings WHERE key = 'expiry_alert_days'").get()?.value) || 90;
     const counts = {
       expired: db.prepare('SELECT COUNT(*) AS n FROM batches WHERE quantity > 0 AND expiry_date < ?').get(today).n,
@@ -42,11 +38,8 @@ function register(router, { db, config }) {
       medicines: db.prepare('SELECT COUNT(*) AS n FROM medicines WHERE active = 1').get().n,
     };
     const week = db
-      .prepare(
-        `SELECT date(created_at) AS day, COUNT(*) AS count, SUM(total) AS revenue FROM sales
-         WHERE status = 'completed' AND date(created_at) >= ? GROUP BY 1 ORDER BY 1`
-      )
-      .all(v.today(-6));
+      .prepare(`SELECT day, SUM(count) AS count, SUM(revenue) AS revenue FROM ${LEDGER} GROUP BY 1 ORDER BY 1`)
+      .all({ from: v.today(-6), to: today });
     const recent = db
       .prepare(
         `SELECT s.id, s.invoice_no, s.total, s.status, s.created_at, u.full_name AS user_name, c.name AS customer_name
@@ -54,7 +47,7 @@ function register(router, { db, config }) {
          WHERE (:all = 1 OR s.user_id = :uid) ORDER BY s.id DESC LIMIT 8`
       )
       .all({ all: user.role === 'admin' ? 1 : 0, uid: user.id });
-    const result = { today: { count: t.count, revenue: t.revenue }, counts, week, recent, expiry_alert_days: days };
+    const result = { today: { count: t.count, revenue: v.round2(t.revenue) }, counts, week, recent, expiry_alert_days: days };
     result.shift_open = !!cash.currentShift(db);
     if (user.role === 'admin') {
       result.today.profit = v.round2(t.profit);
@@ -70,45 +63,29 @@ function register(router, { db, config }) {
 
   router.get('/api/reports/sales', 'admin', ({ query }) => {
     const { from, to } = range(query);
-    const base = "status = 'completed' AND date(created_at) BETWEEN :from AND :to";
-    const totals = db
-      .prepare(
-        `SELECT COUNT(*) AS count, COALESCE(SUM(subtotal),0) AS gross, COALESCE(SUM(discount),0) AS discount,
-           COALESCE(SUM(total),0) AS revenue, COALESCE(SUM(cost_total),0) AS cost,
-           COALESCE(SUM(total - cost_total),0) AS profit, COALESCE(SUM(total - paid),0) AS unpaid
-         FROM sales WHERE ${base}`
-      )
-      .get({ from, to });
-    const returned = db
-      .prepare(
-        `SELECT COUNT(*) AS count, COALESCE(SUM(total),0) AS total FROM sales
-         WHERE status = 'returned' AND date(created_at) BETWEEN :from AND :to`
-      )
-      .get({ from, to });
+    // Sales count on the day they were made; items given back are taken off on the day of the return.
+    const totals = periodSales(db, from, to);
+    const returned = periodReturns(db, from, to);
     const by_day = db
       .prepare(
-        `SELECT date(created_at) AS day, COUNT(*) AS count, SUM(total) AS revenue, SUM(cost_total) AS cost,
-           SUM(total - cost_total) AS profit, SUM(discount) AS discount
-         FROM sales WHERE ${base} GROUP BY 1 ORDER BY 1`
+        `SELECT day, SUM(count) AS count, SUM(revenue) AS revenue, SUM(cost) AS cost, SUM(revenue - cost) AS profit,
+           SUM(discount) AS discount FROM ${LEDGER} GROUP BY 1 ORDER BY 1`
       )
       .all({ from, to });
     const by_payment = db
-      .prepare(`SELECT payment_method, COUNT(*) AS count, SUM(total) AS revenue FROM sales WHERE ${base} GROUP BY 1`)
+      .prepare(`SELECT payment_method, SUM(count) AS count, SUM(revenue) AS revenue FROM ${LEDGER} GROUP BY 1`)
       .all({ from, to });
     const by_user = db
       .prepare(
-        `SELECT u.full_name AS user_name, COUNT(*) AS count, SUM(s.total) AS revenue FROM sales s
-         JOIN users u ON u.id = s.user_id WHERE s.status = 'completed' AND date(s.created_at) BETWEEN :from AND :to
-         GROUP BY s.user_id ORDER BY revenue DESC`
+        `SELECT u.full_name AS user_name, SUM(l.count) AS count, SUM(l.revenue) AS revenue FROM ${LEDGER} l
+         JOIN users u ON u.id = l.user_id GROUP BY l.user_id ORDER BY revenue DESC`
       )
       .all({ from, to });
     const top_medicines = db
       .prepare(
-        `SELECT m.id, m.name, SUM(si.quantity) AS quantity, SUM(si.line_total) AS revenue,
-           SUM(si.line_total - si.cost_total) AS profit
-         FROM sale_items si JOIN sales s ON s.id = si.sale_id JOIN medicines m ON m.id = si.medicine_id
-         WHERE s.status = 'completed' AND date(s.created_at) BETWEEN :from AND :to
-         GROUP BY m.id ORDER BY revenue DESC LIMIT 50`
+        `SELECT m.id, m.name, SUM(l.quantity) AS quantity, SUM(l.revenue) AS revenue, SUM(l.revenue - l.cost) AS profit
+         FROM ${ITEM_LEDGER} l JOIN medicines m ON m.id = l.medicine_id
+         GROUP BY m.id HAVING SUM(l.quantity) > 0 ORDER BY revenue DESC LIMIT 50`
       )
       .all({ from, to });
     const purchases = db
@@ -125,6 +102,7 @@ function register(router, { db, config }) {
       )
       .get({ from, to });
     for (const k of Object.keys(totals)) if (typeof totals[k] === 'number') totals[k] = v.round2(totals[k]);
+    returned.total = v.round2(returned.total);
     return { from, to, totals, returned, by_day, by_payment, by_user, top_medicines, purchases, losses };
   });
 
@@ -137,17 +115,11 @@ function register(router, { db, config }) {
       for (const k of Object.keys(o)) if (typeof o[k] === 'number') o[k] = v.round2(o[k]);
       return o;
     };
-    const salesOf = (d) =>
-      r2(
-        db
-          .prepare(
-            `SELECT COUNT(*) AS count, COALESCE(SUM(subtotal),0) AS gross, COALESCE(SUM(discount),0) AS discount,
-               COALESCE(SUM(total),0) AS revenue, COALESCE(SUM(cost_total),0) AS cost,
-               COALESCE(SUM(total - cost_total),0) AS profit, COALESCE(SUM(total - paid),0) AS credit
-             FROM sales WHERE status = 'completed' AND date(created_at) = :d`
-          )
-          .get({ d })
-      );
+    // Items given back are taken off the day of the return (see sales-ledger.js).
+    const salesOf = (d) => {
+      const { unpaid, ...s } = periodSales(db, d, d);
+      return r2({ ...s, credit: unpaid });
+    };
     const sales = salesOf(date);
     const prev = (n) => {
       const t = new Date(date + 'T12:00:00');
@@ -174,14 +146,7 @@ function register(router, { db, config }) {
         )
         .get(day)
     );
-    const returns = r2(
-      db
-        .prepare(
-          `SELECT COUNT(*) AS count, COALESCE(SUM(total),0) AS total FROM sales
-           WHERE status = 'returned' AND date(returned_at) = :d`
-        )
-        .get(day)
-    );
+    const returns = r2(periodReturns(db, date, date));
     const expenses = db
       .prepare(
         `SELECT category, COUNT(*) AS count, SUM(amount) AS total FROM expenses
@@ -227,18 +192,18 @@ function register(router, { db, config }) {
       .all(day);
     const by_user = db
       .prepare(
-        `SELECT u.full_name AS user_name, COUNT(*) AS count, SUM(s.total) AS revenue FROM sales s JOIN users u ON u.id = s.user_id
-         WHERE s.status = 'completed' AND date(s.created_at) = :d GROUP BY s.user_id ORDER BY revenue DESC`
+        `SELECT u.full_name AS user_name, SUM(l.count) AS count, SUM(l.revenue) AS revenue FROM ${LEDGER} l
+         JOIN users u ON u.id = l.user_id GROUP BY l.user_id ORDER BY revenue DESC`
       )
-      .all(day)
+      .all({ from: date, to: date })
       .map(r2);
     const top = db
       .prepare(
-        `SELECT m.id, m.name, m.pack_size, m.unit, SUM(si.quantity) AS quantity, SUM(si.line_total) AS revenue
-         FROM sale_items si JOIN sales s ON s.id = si.sale_id JOIN medicines m ON m.id = si.medicine_id
-         WHERE s.status = 'completed' AND date(s.created_at) = :d GROUP BY m.id ORDER BY revenue DESC LIMIT 5`
+        `SELECT m.id, m.name, m.pack_size, m.unit, SUM(l.quantity) AS quantity, SUM(l.revenue) AS revenue
+         FROM ${ITEM_LEDGER} l JOIN medicines m ON m.id = l.medicine_id
+         GROUP BY m.id HAVING SUM(l.quantity) > 0 ORDER BY revenue DESC LIMIT 5`
       )
-      .all(day)
+      .all({ from: date, to: date })
       .map(r2);
 
     // Right now (not tied to the chosen day).

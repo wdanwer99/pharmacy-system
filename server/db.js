@@ -175,6 +175,37 @@ CREATE TABLE IF NOT EXISTS sale_item_batches (
   quantity INTEGER NOT NULL
 );
 
+-- Items given back from an invoice (part of it or all of it). The invoice's total and cost_total go down by
+-- amount and cost; reports count the sale on its own day at its full value and take a return off on the day
+-- it happened (see sales-ledger.js). amount is the money value after the invoice discount, shared by line value.
+-- refunded: money given back by refund_method; debt_reduced: taken off what the customer still owed.
+CREATE TABLE IF NOT EXISTS sale_returns (
+  id INTEGER PRIMARY KEY,
+  sale_id INTEGER NOT NULL REFERENCES sales(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  shift_id INTEGER REFERENCES shifts(id),
+  amount REAL NOT NULL,
+  cost REAL NOT NULL DEFAULT 0,
+  refunded REAL NOT NULL DEFAULT 0,
+  refund_method TEXT,
+  debt_reduced REAL NOT NULL DEFAULT 0,
+  reason TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_sale_returns_sale ON sale_returns(sale_id);
+CREATE INDEX IF NOT EXISTS idx_sale_returns_created ON sale_returns(created_at);
+
+-- quantity is in strips, like sale_items.quantity.
+CREATE TABLE IF NOT EXISTS sale_return_items (
+  id INTEGER PRIMARY KEY,
+  return_id INTEGER NOT NULL REFERENCES sale_returns(id) ON DELETE CASCADE,
+  sale_item_id INTEGER NOT NULL REFERENCES sale_items(id) ON DELETE CASCADE,
+  medicine_id INTEGER NOT NULL REFERENCES medicines(id),
+  quantity INTEGER NOT NULL CHECK (quantity > 0),
+  amount REAL NOT NULL,
+  cost REAL NOT NULL DEFAULT 0
+);
+
 -- Cash drawer session. Only one is open at a time (closed_at IS NULL). Cash can stay in the drawer
 -- for many shifts: what one shift leaves (left_in_drawer) is what the next one should find (carried_cash).
 CREATE TABLE IF NOT EXISTS shifts (
@@ -446,6 +477,15 @@ function openDatabase(file, { backupDir = null } = {}) {
   // stops checking in (last_seen). Older sessions have 0 in both, so they end and the user logs in again.
   addColumn(db, 'sessions', 'last_active', 'INTEGER NOT NULL DEFAULT 0');
   addColumn(db, 'sessions', 'last_seen', 'INTEGER NOT NULL DEFAULT 0');
+  // Returns of part of an invoice (sale_returns). sales.total and cost_total are what is left after them;
+  // returned_total / returned_cost add up the returns, so total + returned_total is what was first sold.
+  // sale_items and sale_item_batches keep what was sold and count how much of it (in strips) came back.
+  addColumn(db, 'sales', 'returned_total', 'REAL NOT NULL DEFAULT 0');
+  addColumn(db, 'sales', 'returned_cost', 'REAL NOT NULL DEFAULT 0');
+  addColumn(db, 'sale_items', 'returned_quantity', 'INTEGER NOT NULL DEFAULT 0');
+  addColumn(db, 'sale_items', 'returned_total', 'REAL NOT NULL DEFAULT 0');
+  addColumn(db, 'sale_items', 'returned_cost', 'REAL NOT NULL DEFAULT 0');
+  addColumn(db, 'sale_item_batches', 'returned_quantity', 'INTEGER NOT NULL DEFAULT 0');
   if (db.prepare('PRAGMA user_version').get().user_version < 2) {
     db.exec(`
       BEGIN;
