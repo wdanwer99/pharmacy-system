@@ -4,7 +4,7 @@ const http = require('node:http');
 const https = require('node:https');
 const os = require('node:os');
 const path = require('node:path');
-const { openDatabase } = require('./db');
+const { openDatabase, swappableDatabase } = require('./db');
 const { createApp } = require('./app');
 const backup = require('./backup');
 const { loadCertificate } = require('./tls');
@@ -45,7 +45,10 @@ const HTTPS_HOSTS = process.env.HTTPS_HOST
 const DB_FILE = process.env.DB_FILE || path.join(ROOT, 'data', 'pharmacy.db');
 const BACKUP_DIR = process.env.BACKUP_DIR || path.join(ROOT, 'backups');
 
-const db = openDatabase(DB_FILE, { backupDir: BACKUP_DIR });
+const openDb = (file) => openDatabase(file, { backupDir: BACKUP_DIR });
+// Swappable, so Settings → restore can replace the data while the server runs (see backup.restoreDatabase).
+const live = swappableDatabase(openDb(DB_FILE));
+const { db } = live;
 
 let tlsOptions = null;
 if (HTTPS_PORT) {
@@ -74,6 +77,7 @@ const handler = createApp({
     backupDir: BACKUP_DIR,
     httpsPort: tlsOptions ? HTTPS_PORT : 0,
     phoneAddresses: () => otherDeviceAddresses(HTTPS_HOSTS),
+    restoreDatabase: (data) => backup.restoreDatabase(live, data, { dbFile: DB_FILE, backupDir: BACKUP_DIR, open: openDb }),
   },
 });
 

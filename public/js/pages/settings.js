@@ -1,4 +1,4 @@
-import { GET, POST, PUT, html, $, busy, toast, formData, state, dateTime, num, qs, confirmDialog, offsetText } from '../core.js';
+import { GET, POST, PUT, html, $, busy, toast, formData, state, dateTime, num, qs, confirmDialog, offsetText, modal } from '../core.js';
 import { setHeader, NAV, hiddenPages } from '../main.js';
 import { printReceipt } from '../receipt.js';
 import { icon } from '../icons.js';
@@ -30,7 +30,8 @@ export default async function settings(root) {
         </div>
       </form>
       <div class="card">
-        <header><h3>النسخ الاحتياطي</h3><button class="btn primary sm" id="backup-now">إنشاء نسخة الآن</button></header>
+        <header><h3>النسخ الاحتياطي</h3><button class="btn sm" id="restore">${icon('undo', 16)} استعادة من ملف</button>
+          <button class="btn primary sm" id="backup-now">إنشاء نسخة الآن</button></header>
         <div class="card-pad">
           <p class="muted" style="margin-top:0">يقوم النظام بعمل نسخة احتياطية تلقائية عند التشغيل وكل 12 ساعة (يحتفظ بآخر 30 نسخة) في المجلد:</p>
           <p dir="ltr" style="text-align:left"><code id="bdir"></code></p>
@@ -190,5 +191,48 @@ export default async function settings(root) {
       loadBackups();
     })
   );
+  $('#restore').addEventListener('click', () => restoreDialog(loadBackups));
   await Promise.all([loadBackups(), loadMarkupHistory()]);
+}
+
+const RESTORE_WORD = 'استعادة';
+
+// Replace all data with a backup file (.db) chosen on this device. The server saves the current data first.
+function restoreDialog(onFailed) {
+  modal({
+    title: 'استعادة البيانات من نسخة احتياطية',
+    body: html`<form id="restore-form">
+      <label class="field"><span>ملف النسخة الاحتياطية (.db)</span><input type="file" name="file" accept=".db" required></label>
+      <div class="alert-box danger" style="margin:12px 0">تُستبدل <b>كل</b> البيانات الحالية (الأدوية، المخزون، المبيعات، المستخدمون...) بما في الملف.
+        تُحفظ نسخة من البيانات الحالية أولاً باسم ينتهي بـ <span dir="ltr">prerestore</span> في قائمة النسخ الاحتياطية، فيمكن الرجوع إليها باستعادتها.
+        بعد الاستعادة يُسجَّل خروج جميع المستخدمين، ويدخلون بأسماء وكلمات المرور الموجودة في النسخة.</div>
+      <label class="field"><span>اكتب كلمة <b>${RESTORE_WORD}</b> للتأكيد</span><input name="confirm" autocomplete="off" required></label>
+      <button class="btn danger" type="submit">${icon('undo')} استعادة</button></form>`,
+    onMount(r, close) {
+      $('#restore-form', r).addEventListener('submit', (e) => {
+        e.preventDefault();
+        const file = e.target.file.files[0];
+        const confirm = e.target.confirm.value.trim();
+        busy(e.submitter, async () => {
+          if (!file) throw new Error('اختر ملف النسخة الاحتياطية');
+          if (confirm !== RESTORE_WORD) throw new Error(`اكتب كلمة "${RESTORE_WORD}" للتأكيد`);
+          const res = await fetch('/api/backups/restore' + qs({ confirm }), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/octet-stream' },
+            credentials: 'same-origin',
+            body: file,
+          });
+          const data = await res.json().catch(() => null);
+          if (!res.ok) {
+            onFailed();
+            throw new Error(data?.error || `خطأ (${res.status})`);
+          }
+          close();
+          toast('تمت استعادة البيانات. سجّل الدخول من جديد.');
+          // The session ended with the old data: reloading shows the login screen.
+          setTimeout(() => location.reload(), 2500);
+        });
+      });
+    },
+  });
 }

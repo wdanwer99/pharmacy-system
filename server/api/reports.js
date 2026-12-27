@@ -5,6 +5,8 @@ const v = require('../validate');
 const backup = require('../backup');
 const cash = require('../cash');
 
+const RESTORE_WORD = 'استعادة';
+
 function register(router, { db, config }) {
   const range = (query) => {
     const from = v.date(query.from, 'من تاريخ') || v.today(-29);
@@ -302,6 +304,16 @@ function register(router, { db, config }) {
   router.post('/api/backups', 'admin', () => {
     const name = backup.createBackup(db, config.backupDir, 'manual');
     return { name };
+  });
+
+  // Replace all data with an uploaded backup file (Settings → restore). The current data is saved as a
+  // "prerestore" backup first, and everyone is logged out after it.
+  router.upload('/api/backups/restore', 'admin', 200 * 1024 * 1024, ({ body, query, user }) => {
+    if (!config.restoreDatabase) throw bad('الاستعادة غير متاحة على هذا الخادم');
+    if (String(query.confirm || '').trim() !== RESTORE_WORD) throw bad(`اكتب كلمة "${RESTORE_WORD}" للتأكيد`);
+    const saved = config.restoreDatabase(body);
+    console.log(`[restore] ${user.username}: data replaced by an uploaded backup (${body.length} bytes); previous data saved as ${saved}`);
+    return { saved };
   });
 
   router.get('/api/backups/:name', 'admin', ({ params }) => {

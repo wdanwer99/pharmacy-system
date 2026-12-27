@@ -96,6 +96,8 @@
 5. إذا كانت هناك أجهزة إضافية تتصل بالنظام، أعطها **العنوان الجديد** (انظر الحالة 3)، لأن عنوان IP يتغير مع تغيير الجهاز.
 6. لا تحذف شيئاً من الجهاز القديم قبل أن تعمل على الجديد يوماً كاملاً بدون مشاكل، ثم **لا تشغّل النظام عليه مرة أخرى**.
 
+> **الاستعادة من داخل النظام:** بدلاً من الخطوتين 2 و3، يمكن تشغيل النظام ثم الدخول بحساب المدير وفتح **الإعدادات ← النسخ الاحتياطي ← استعادة من ملف** واختيار ملف النسخة. تُستبدل كل البيانات بما في الملف، وتُحفظ البيانات السابقة أولاً كنسخة تنتهي بـ `prerestore`، ثم يُسجَّل خروج الجميع.
+
 > **طريقة بديلة:** بعد إغلاق النافذة السوداء تماماً، انسخ مجلد النظام كاملاً **بما فيه** مجلد `data` بكل ملفاته إلى الجهاز الجديد.
 
 ---
@@ -300,6 +302,8 @@ Move a **backup**, not the live database file. While the server runs it writes t
 4. Start with `start.bat` and log in with the existing accounts. Check that the latest invoice matches the old machine.
 5. Give any client devices the **new** address (Case 3), because the IP changes with the machine.
 6. Keep the old machine untouched for a day, then **never run the system on it again**.
+
+*Restoring from inside the system:* instead of steps 2–3, start the system, log in as the admin and open **Settings → Backups → Restore from file**, then pick the backup file. All data is replaced by the file's. The previous data is first saved as a backup ending in `prerestore`, then everyone is logged out.
 
 *Alternative:* with the server fully closed, copy the whole folder **including** `data` with all its files.
 
