@@ -207,7 +207,11 @@ button.stat:disabled { cursor: default; opacity: .65; }
 
 /* ---------- Autocomplete ---------- */
 .ac-wrap { position: relative; width: 100%; }
-.ac-list { position: absolute; z-index: 60; inset: calc(100% + 4px) 0 auto 0; background: #fff; border: 1px solid var(--border); border-radius: 8px; box-shadow: var(--shadow-lg); max-height: 360px; overflow-y: auto; }
+.ac-list { position: absolute; z-index: 60; inset: calc(100% + 4px) 0 auto 0; background: #fff; border: 1px solid var(--border); border-radius: 8px; box-shadow: var(--shadow-lg); overflow: hidden; }
+.ac-scroll { position: relative; max-height: 360px; overflow-y: auto; scroll-padding-bottom: 36px; }
+/* Over the end of the list while there are more results below. */
+.ac-more { position: absolute; inset: auto 0 0 0; height: 34px; border: 0; border-top: 1px solid var(--border); background: var(--primary-soft); color: var(--primary); font: inherit; font-size: .86rem; font-weight: 600; cursor: pointer; }
+.ac-more[hidden] { display: none; }
 .ac-item { padding: 8px 12px; cursor: pointer; border-bottom: 1px solid #f0f2f4; }
 .ac-item.active, .ac-item:hover { background: var(--primary-soft); }
 .ac-main small { color: var(--muted); }

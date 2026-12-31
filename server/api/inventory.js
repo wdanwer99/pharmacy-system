@@ -287,7 +287,7 @@ function register(router, { db, config = {} }) {
       const total = db.prepare(`SELECT COUNT(*) AS n FROM (${sql})`).get(p).n;
       const pages = Math.max(1, Math.ceil(total / size));
       const page = Math.min(Math.max(Math.floor(Number(query.page)) || 1, 1), pages);
-      const rows = db.prepare(`${sql} ORDER BY name COLLATE NOCASE LIMIT ${size} OFFSET ${(page - 1) * size}`).all(p);
+      const rows = db.prepare(`${sql} ORDER BY name COLLATE NOCASE, id LIMIT ${size} OFFSET ${(page - 1) * size}`).all(p);
       return { rows: hideCosts(user, rows), total, page, pages, page_size: size };
     }
     sql += ' ORDER BY name COLLATE NOCASE';

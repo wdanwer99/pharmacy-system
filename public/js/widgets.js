@@ -4,6 +4,8 @@ import { GET, bgGET, api, html, esc, num, money, debounce, state, qs, packOf, st
 /**
  * Turn an <input> into an autocomplete.
  *  fetchItems(q) -> Promise<items>, render(item) -> Raw html, onPick(item)
+ *  fetchItems may instead return { rows, total } for page 1 and be called again as fetchItems(q, page): the next
+ *  pages then load while scrolling, and a bar under the list says how many results are still below.
  *  onEnter(q) is tried first when Enter is pressed (used for exact barcode lookups).
  */
 export function autocomplete(input, { fetchItems, render, onPick, onEnter, minChars = 1 }) {
@@ -14,22 +16,75 @@ export function autocomplete(input, { fetchItems, render, onPick, onEnter, minCh
   const list = document.createElement('div');
   list.className = 'ac-list';
   list.hidden = true;
+  list.innerHTML = '<div class="ac-scroll"></div><button type="button" class="ac-more" tabindex="-1" hidden></button>';
+  const [scroller, more] = list.children;
   wrap.append(list);
   input.setAttribute('autocomplete', 'off');
   let items = [];
   let active = -1;
   let seq = 0;
+  let total = null; // all matches, or null when the results are not paged
+  let page = 1;
+  let query = '';
+  let loading = false;
 
   const close = () => {
     list.hidden = true;
     active = -1;
   };
-  const paint = () => {
-    list.innerHTML = items.length
-      ? items.map((it, i) => html`<div class="ac-item ${i === active ? 'active' : ''}" data-i="${i}">${render(it)}</div>`).join('')
-      : `<div class="ac-empty">لا توجد نتائج</div>`;
+  const rowsHtml = (from) =>
+    items.slice(from).map((it, i) => html`<div class="ac-item ${from + i === active ? 'active' : ''}" data-i="${from + i}">${render(it)}</div>`).join('');
+  const hasMore = () => total !== null && items.length < total;
+
+  /** Say how many results are below the visible part; load the next page when the end is near. */
+  function syncMore() {
+    if (list.hidden) return;
+    const left = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+    more.hidden = total === null || !items.length || (left <= 2 && !hasMore());
+    if (!more.hidden) {
+      const bottom = scroller.scrollTop + scroller.clientHeight - more.offsetHeight + 2;
+      const seen = [...scroller.children].filter((el) => el.offsetTop + el.offsetHeight <= bottom).length;
+      more.textContent = `▼ ${num(Math.max(total - seen, 1))} نتيجة أخرى بالأسفل`;
+    }
+    if (left < 200 && hasMore()) loadMore();
+  }
+  async function loadMore() {
+    if (loading) return;
+    loading = true;
+    const my = seq;
+    try {
+      const res = await fetchItems(query, page + 1);
+      if (my !== seq) return;
+      const from = items.length;
+      page++;
+      items = items.concat(res.rows);
+      total = res.rows.length ? res.total : items.length;
+      scroller.insertAdjacentHTML('beforeend', rowsHtml(from));
+      loading = false;
+      syncMore();
+    } catch {
+      if (my === seq) loading = false; // tried again on the next scroll
+    }
+  }
+  /** Show the first results of a new search. */
+  function show(q, res) {
+    items = res.rows || res;
+    total = res.rows ? res.total : null;
+    page = 1;
+    query = q;
+    loading = false;
+    active = items.length ? 0 : -1;
+    scroller.innerHTML = items.length ? rowsHtml(0) : '<div class="ac-empty">لا توجد نتائج</div>';
     list.hidden = false;
-  };
+    scroller.scrollTop = 0;
+    syncMore();
+  }
+  function setActive(i) {
+    scroller.children[active]?.classList.remove('active');
+    active = i;
+    scroller.children[active].classList.add('active');
+    scroller.children[active].scrollIntoView({ block: 'nearest' });
+  }
   const pick = (it) => {
     close();
     onPick(it);
@@ -41,21 +96,22 @@ export function autocomplete(input, { fetchItems, render, onPick, onEnter, minCh
     try {
       const res = await fetchItems(q);
       if (my !== seq) return;
-      items = res;
-      active = items.length ? 0 : -1;
-      paint();
+      show(q, res);
     } catch {}
   }, 180);
 
   input.addEventListener('input', search);
-  input.addEventListener('focus', () => input.value.trim().length >= minChars && search());
+  input.addEventListener('focus', () => {
+    const q = input.value.trim();
+    if (q.length >= minChars && (list.hidden || q !== query)) search(); // already open: keep the scroll position
+  });
   input.addEventListener('blur', () => setTimeout(close, 150));
   input.addEventListener('keydown', async (e) => {
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       if (list.hidden || !items.length) return;
       e.preventDefault();
-      active = (active + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
-      paint();
+      if (e.key === 'ArrowDown' && active === items.length - 1 && hasMore()) return loadMore(); // the next page is on its way
+      setActive((active + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length);
     } else if (e.key === 'Enter') {
       e.preventDefault();
       const q = input.value.trim();
@@ -67,12 +123,10 @@ export function autocomplete(input, { fetchItems, render, onPick, onEnter, minCh
       }
       if (!list.hidden && items[active]) return pick(items[active]);
       try {
-        items = await fetchItems(q);
-        if (items.length === 1) pick(items[0]);
-        else {
-          active = items.length ? 0 : -1;
-          paint();
-        }
+        const res = await fetchItems(q);
+        const found = res.rows || res;
+        if (found.length === 1) pick(found[0]);
+        else show(q, res);
       } catch {}
     } else if (e.key === 'Escape' && !list.hidden) {
       e.stopPropagation();
@@ -80,19 +134,19 @@ export function autocomplete(input, { fetchItems, render, onPick, onEnter, minCh
     }
   });
   list.addEventListener('mousedown', (e) => {
+    e.preventDefault(); // keep the focus in the input, so using the scrollbar or the bar does not close the list
     const el = e.target.closest('[data-i]');
-    if (el) {
-      e.preventDefault();
-      pick(items[Number(el.dataset.i)]);
-    }
+    if (el) pick(items[Number(el.dataset.i)]);
   });
+  scroller.addEventListener('scroll', syncMore, { passive: true });
+  more.addEventListener('click', () => scroller.scrollBy({ top: scroller.clientHeight - 2 * more.offsetHeight, behavior: 'smooth' }));
   return { close, wrap };
 }
 
 /** Medicine search box. Scanning a barcode into it picks the exact match immediately. */
 export function medicinePicker(input, onPick, { showCost = false } = {}) {
   return autocomplete(input, {
-    fetchItems: (q) => GET('/api/medicines' + qs({ q, limit: 30 })),
+    fetchItems: (q, page = 1) => GET('/api/medicines' + qs({ q, page, page_size: 30 })),
     onEnter: async (q) => {
       try {
         const m = await GET('/api/medicines/barcode/' + encodeURIComponent(q));
