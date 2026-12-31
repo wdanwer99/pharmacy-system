@@ -39,6 +39,7 @@ export const NAV = [
   { href: '#/expenses', label: 'المصروفات', icon: 'wallet', admin: true, group: 'money' },
   { href: '#/debts', label: 'المديونية', icon: 'debt', admin: true, group: 'money' },
   { href: '#/salaries', label: 'الرواتب والسلف', icon: 'payroll', admin: true, group: 'money' },
+  { href: '#/takings', label: 'ما أخذه الصيادلة', icon: 'cash', admin: true, group: 'money' },
 
   { href: '#/daily', label: 'ملخص اليوم', icon: 'calendar', admin: true, group: 'reports' },
   { href: '#/reports', label: 'التقارير', icon: 'chart', admin: true, group: 'reports' },
@@ -73,6 +74,7 @@ const ROUTES = [
   [/^\/debts$/, () => import('./pages/debts.js'), true],
   [/^\/salaries$/, () => import('./pages/salaries.js'), true],
   [/^\/salaries\/(\d+)$/, () => import('./pages/salary-employee.js'), true],
+  [/^\/takings$/, () => import('./pages/takings.js'), true],
   [/^\/reports$/, () => import('./pages/reports.js'), true],
   [/^\/users$/, () => import('./pages/users.js'), true],
   [/^\/settings$/, () => import('./pages/settings.js'), true],

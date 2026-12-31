@@ -51,9 +51,7 @@ function register(router, { db, config }) {
     result.shift_open = !!cash.currentShift(db);
     if (user.role === 'admin') {
       result.today.profit = v.round2(t.profit);
-      result.receivables = v.round2(
-        db.prepare("SELECT COALESCE(SUM(total - paid), 0) AS v FROM sales WHERE status = 'completed' AND total - paid > 0.005").get().v
-      );
+      result.receivables = cash.receivables(db);
       result.payables = v.round2(
         db.prepare("SELECT COALESCE(SUM(total - paid), 0) AS v FROM purchase_orders WHERE status = 'received' AND total - paid > 0.005").get().v
       );
@@ -134,7 +132,7 @@ function register(router, { db, config }) {
       .prepare(
         `SELECT method, COALESCE(SUM(CASE WHEN amount > 0 THEN amount END),0) AS received,
            COALESCE(SUM(CASE WHEN amount < 0 THEN -amount END),0) AS refunded
-         FROM sale_payments WHERE date(created_at) = :d GROUP BY method`
+         FROM ${cash.RECEIPTS} WHERE date(created_at) = :d GROUP BY method`
       )
       .all(day)
       .map(r2);
@@ -146,6 +144,20 @@ function register(router, { db, config }) {
         )
         .get(day)
     );
+    // Manual customer debts (no invoice): payments are debts collected; cash lent left the drawer.
+    const manual = r2(
+      db
+        .prepare(
+          `SELECT COUNT(CASE WHEN kind = 'payment' THEN 1 END) AS count,
+             COALESCE(SUM(CASE WHEN kind = 'payment' THEN amount END),0) AS paid,
+             COALESCE(SUM(CASE WHEN method = 'drawer' THEN amount END),0) AS lent
+           FROM customer_debts WHERE date(created_at) = :d`
+        )
+        .get(day)
+    );
+    debt_collected.count += manual.count;
+    debt_collected.total = v.round2(debt_collected.total + manual.paid);
+    const customer_loans = manual.lent;
     const returns = r2(periodReturns(db, date, date));
     const expenses = db
       .prepare(
@@ -212,9 +224,7 @@ function register(router, { db, config }) {
     const stockSql = `SELECT m.min_stock, COALESCE((SELECT SUM(b.quantity) FROM batches b WHERE b.medicine_id = m.id AND b.expiry_date >= :t),0) AS stock
                       FROM medicines m WHERE m.active = 1`;
     const now = {
-      receivables: v.round2(
-        db.prepare("SELECT COALESCE(SUM(total - paid), 0) AS v FROM sales WHERE status = 'completed' AND total - paid > 0.005").get().v
-      ),
+      receivables: cash.receivables(db),
       payables: v.round2(
         db.prepare("SELECT COALESCE(SUM(total - paid), 0) AS v FROM purchase_orders WHERE status = 'received' AND total - paid > 0.005").get().v
       ),
@@ -235,7 +245,7 @@ function register(router, { db, config }) {
     const net_profit = v.round2(sales.profit - expenses_total - losses.value);
     return {
       date, sales, yesterday, last_week, received, debt_collected, returns, expenses, expenses_total,
-      supplier_payments, cash_exchanges, owner_debts, losses, net_profit, shifts, by_user, top, now,
+      supplier_payments, cash_exchanges, owner_debts, customer_loans, losses, net_profit, shifts, by_user, top, now,
     };
   });
 

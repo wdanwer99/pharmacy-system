@@ -28,8 +28,14 @@ function syncDrawerDate(r) {
 const drawerHint = html`<p class="muted hidden" data-drawer-hint><small>الدفع من درج الكاشير يُخصم من الوردية المفتوحة الآن ويُسجَّل بتاريخ اليوم.</small></p>`;
 
 /** Add or edit an employee. */
-export function employeeForm(emp, onSaved) {
+export async function employeeForm(emp, onSaved) {
   const e = emp || { active: 1 };
+  let users;
+  try {
+    users = (await GET('/api/users')).filter((u) => (u.role === 'pharmacist' && u.active) || u.id === e.user_id);
+  } catch (err) {
+    return showError(err);
+  }
   modal({
     title: emp ? `تعديل: ${emp.name}` : 'موظف جديد',
     body: html`<form id="emp"><div class="grid c2">
@@ -40,6 +46,9 @@ export function employeeForm(emp, onSaved) {
       <label class="field"><span>تاريخ التعيين</span><input name="hired_at" type="date" value="${e.hired_at || ''}"></label>
       ${emp ? html`<label class="field"><span>الحالة</span><select name="active">
         <option value="1" ${e.active ? 'selected' : ''}>يعمل</option><option value="0" ${e.active ? '' : 'selected'}>موقوف</option></select></label>` : ''}
+      <label class="field span-2"><span>حساب الدخول (ليسجّل ما يأخذه من الدرج في ورديته)</span><select name="user_id">
+        <option value="">— بدون حساب —</option>
+        ${users.map((u) => html`<option value="${u.id}" ${u.id === e.user_id ? 'selected' : ''}>${u.full_name} (${u.username})</option>`)}</select></label>
       <label class="field span-2"><span>ملاحظات</span><input name="notes" maxlength="500" value="${e.notes || ''}"></label></div>
       <button class="btn primary">حفظ</button></form>`,
     onMount(r, close) {

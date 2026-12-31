@@ -55,6 +55,8 @@ function register(router, { db }) {
       summary: admin ? summary : { sales_count: summary.sales_count, opening_cash: summary.opening_cash },
       // Whoever closes the shift can say which admin took the cash out: it becomes that admin's debt.
       owners: ownerDebts.activeOwners(db),
+      // Whether this pharmacist's login belongs to an employee, so cash he takes can go on his salary.
+      can_take_cash: !admin && Boolean(db.prepare('SELECT 1 FROM employees WHERE user_id = ? AND active = 1').get(user.id)),
     };
   });
 
@@ -137,6 +139,13 @@ function register(router, { db }) {
         .prepare(
           `SELECT d.*, o.full_name AS owner_name FROM owner_debts d JOIN users o ON o.id = d.owner_id
            WHERE d.shift_id = ? AND d.method = 'drawer' ORDER BY d.id`
+        )
+        .all(shift.id),
+      // Manual customer debts: cash lent from the drawer, and payments received (by any method).
+      customer_debts: db
+        .prepare(
+          `SELECT d.id, d.customer_id, d.kind, d.method, d.amount, c.name AS customer_name
+           FROM customer_debts d JOIN customers c ON c.id = d.customer_id WHERE d.shift_id = ? ORDER BY d.id`
         )
         .all(shift.id),
     };
@@ -272,7 +281,19 @@ function register(router, { db }) {
          WHERE x.sale_id IS NULL AND date(x.created_at) BETWEEN ? AND ? LIMIT 10000`
       )
       .all(from, to);
-    const all = [...payments, ...exchanges].sort((a, b) => b.created_at.localeCompare(a.created_at) || b.key.localeCompare(a.key));
+    // Payments of manual customer debts (no invoice).
+    const debtPayments = db
+      .prepare(
+        `SELECT 'c' || d.id AS key, d.id, d.created_at, d.amount, 0 AS sale_amount, 0 AS cash_out,
+           d.bank_ref, d.matched_at, NULL AS sale_id, 'debt' AS kind,
+           NULL AS invoice_no, NULL AS sale_status, c.name AS customer_name,
+           u.full_name AS user_name, m.full_name AS matched_by_name
+         FROM customer_debts d JOIN customers c ON c.id = d.customer_id
+         JOIN users u ON u.id = d.user_id LEFT JOIN users m ON m.id = d.matched_by
+         WHERE d.kind = 'payment' AND d.method = 'bank' AND date(d.created_at) BETWEEN ? AND ? LIMIT 10000`
+      )
+      .all(from, to);
+    const all = [...payments, ...exchanges, ...debtPayments].sort((a, b) => b.created_at.localeCompare(a.created_at) || b.key.localeCompare(a.key));
     // The same number twice on one day is worth a second look (one transfer shown for two sales?).
     // A row may hold several numbers ("1234, 5678"): each one is checked on its own.
     const seen = new Map();
@@ -297,14 +318,18 @@ function register(router, { db }) {
     return { from, to, rows, summary };
   });
 
-  /** A row of the transfers list by its key: 'p12' = sale payment 12 (a plain 12 too), 'x5' = cash for Bankak 5. */
+  /** A row of the transfers list by its key: 'p12' = sale payment 12 (a plain 12 too), 'x5' = cash for Bankak 5,
+   *  'c3' = payment 3 of a manual customer debt. */
   const bankTransfer = (key) => {
-    const [, kind = 'p', id] = /^([px]?)(\d+)$/.exec(String(key)) || [];
-    const row = kind === 'x'
+    const [, kind = 'p', id] = /^([pxc]?)(\d+)$/.exec(String(key)) || [];
+    const table = { x: 'cash_exchanges', c: 'customer_debts' }[kind] || 'sale_payments';
+    const row = kind === 'c'
+      ? db.prepare("SELECT * FROM customer_debts WHERE id = ? AND kind = 'payment' AND method = 'bank'").get(Number(id))
+      : kind === 'x'
       ? db.prepare('SELECT * FROM cash_exchanges WHERE id = ? AND sale_id IS NULL').get(Number(id))
       : db.prepare("SELECT * FROM sale_payments WHERE id = ? AND method = 'bank' AND amount > 0").get(Number(id));
     if (!row) throw notFound('التحويل غير موجود');
-    return { row, table: kind === 'x' ? 'cash_exchanges' : 'sale_payments' };
+    return { row, table };
   };
 
   // Tick / untick a transfer as found in the bank account.
@@ -323,7 +348,8 @@ function register(router, { db }) {
     const { row, table } = bankTransfer(params.id);
     const bank_ref = v.bankRef(body.bank_ref);
     // Cash went out for this transfer: its digits are how it is found, so they can be corrected but not removed.
-    const exchange = table === 'cash_exchanges' || db.prepare('SELECT 1 FROM cash_exchanges WHERE sale_id = ?').get(row.sale_id);
+    const exchange = table === 'cash_exchanges'
+      || (table === 'sale_payments' && db.prepare('SELECT 1 FROM cash_exchanges WHERE sale_id = ?').get(row.sale_id));
     if (!bank_ref && exchange) throw bad('لا يمكن حذف الرقم: صُرف كاش مقابل هذا التحويل');
     transaction(db, () => {
       db.prepare(`UPDATE ${table} SET bank_ref = ? WHERE id = ?`).run(bank_ref, row.id);
@@ -341,7 +367,7 @@ function register(router, { db }) {
         `SELECT method,
            COALESCE(SUM(CASE WHEN amount > 0 THEN amount END), 0) AS received,
            COALESCE(SUM(CASE WHEN amount < 0 THEN -amount END), 0) AS refunded
-         FROM sale_payments WHERE date(created_at) BETWEEN :from AND :to GROUP BY method`
+         FROM ${cash.RECEIPTS} WHERE date(created_at) BETWEEN :from AND :to GROUP BY method`
       )
       .all(p)
       .map((r) => ({ ...r, net: v.round2(r.received - r.refunded) }));
@@ -386,9 +412,7 @@ function register(router, { db }) {
       )
       .get(p).v;
 
-    const receivables = db
-      .prepare("SELECT COALESCE(SUM(total - paid), 0) AS v FROM sales WHERE status = 'completed' AND total - paid > 0.005")
-      .get().v;
+    const receivables = cash.receivables(db);
     const payables = db
       .prepare("SELECT COALESCE(SUM(total - paid), 0) AS v FROM purchase_orders WHERE status = 'received' AND total - paid > 0.005")
       .get().v;
@@ -435,12 +459,16 @@ function register(router, { db }) {
       balance: v.round2(by_owner.reduce((a, o) => a + o.balance, 0)),
       by_owner: by_owner.filter((o) => o.withdrawn || o.repaid || Math.abs(o.balance) > 0.005),
     };
-    const net = v.round2(money_in - supplier_paid - expenses);
+    // Cash lent to customers from the drawer (manual debts): it left, but it is owed back, so profit is unchanged.
+    const customer_loans = v.round2(
+      db.prepare("SELECT COALESCE(SUM(amount), 0) AS v FROM customer_debts WHERE method = 'drawer' AND entry_date BETWEEN :from AND :to").get(p).v
+    );
+    const net = v.round2(money_in - supplier_paid - expenses - customer_loans);
 
     return {
       from, to,
       cash_flow: {
-        receipts, money_in, cash_exchanged, supplier_by_method, supplier_paid, expenses, net,
+        receipts, money_in, cash_exchanged, supplier_by_method, supplier_paid, expenses, customer_loans, net,
         owner_withdrawn: owner_debts.withdrawn, owner_repaid: owner_debts.repaid,
         net_after_owners: v.round2(net - owner_debts.withdrawn + owner_debts.repaid),
       },
@@ -453,7 +481,7 @@ function register(router, { db }) {
         net_profit: v.round2(sales.gross_profit - expenses - losses),
       },
       expenses_by_category,
-      receivables: v.round2(receivables),
+      receivables,
       payables: v.round2(payables),
       shifts: {
         count: shifts.count, shortage: v.round2(shifts.shortage), surplus: v.round2(shifts.surplus),

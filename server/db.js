@@ -400,6 +400,28 @@ CREATE TABLE IF NOT EXISTS owner_debts (
 CREATE INDEX IF NOT EXISTS idx_owner_debts_owner ON owner_debts(owner_id);
 CREATE INDEX IF NOT EXISTS idx_owner_debts_shift ON owner_debts(shift_id);
 CREATE INDEX IF NOT EXISTS idx_owner_debts_date ON owner_debts(entry_date);
+
+-- Manual customer debts (دين يدوي): owed without an invoice ('debt'), and what was paid back ('payment').
+-- method of a debt: 'none' = an old balance, no money moves; 'drawer' = cash lent from the till (shift_id).
+-- method of a payment: how it was received. matched_at/by: ticked on the Bankak transfers page.
+CREATE TABLE IF NOT EXISTS customer_debts (
+  id INTEGER PRIMARY KEY,
+  customer_id INTEGER NOT NULL REFERENCES customers(id),
+  kind TEXT NOT NULL CHECK (kind IN ('debt','payment')),
+  amount REAL NOT NULL CHECK (amount > 0),
+  method TEXT NOT NULL,
+  entry_date TEXT NOT NULL,
+  shift_id INTEGER REFERENCES shifts(id),
+  bank_ref TEXT,
+  note TEXT,
+  matched_at TEXT,
+  matched_by INTEGER REFERENCES users(id),
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  CHECK ((kind = 'debt' AND method IN ('none','drawer')) OR (kind = 'payment' AND method IN ('cash','bank','card')))
+);
+CREATE INDEX IF NOT EXISTS idx_customer_debts_customer ON customer_debts(customer_id);
+CREATE INDEX IF NOT EXISTS idx_customer_debts_shift ON customer_debts(shift_id);
 `;
 
 const DEFAULT_SETTINGS = {
@@ -473,6 +495,11 @@ function openDatabase(file, { backupDir = null } = {}) {
   addColumn(db, 'shifts', 'taken_out', 'REAL NOT NULL DEFAULT 0');
   addColumn(db, 'shifts', 'taken_out_note', 'TEXT');
   addColumn(db, 'shifts', 'left_in_drawer', 'REAL');
+  // Cash a pharmacist takes for himself during a shift is a salary advance (self_taken = 1) of the employee
+  // his login belongs to (employees.user_id, one employee per login).
+  addColumn(db, 'employees', 'user_id', 'INTEGER REFERENCES users(id)');
+  addColumn(db, 'salary_advances', 'self_taken', 'INTEGER NOT NULL DEFAULT 0');
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_employees_user ON employees(user_id) WHERE user_id IS NOT NULL');
   // Sessions end after an hour without real use (last_active) or once the browser is closed and its page
   // stops checking in (last_seen). Older sessions have 0 in both, so they end and the user logs in again.
   addColumn(db, 'sessions', 'last_active', 'INTEGER NOT NULL DEFAULT 0');

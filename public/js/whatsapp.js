@@ -62,6 +62,7 @@ export function debtMessage(customer) {
     for (const x of unpaid.slice(0, 15)) lines.push(`• فاتورة ${x.invoice_no} (${dateOnly(x.created_at)}): ${amount(x.total - x.paid)}`);
     if (unpaid.length > 15) lines.push(`… و${unpaid.length - 15} فاتورة أخرى`);
   }
+  if (customer.manual_balance > 0) lines.push('', `${unpaid.length ? 'ديون أخرى' : 'ديون سابقة'}: ${amount(customer.manual_balance)}`);
   lines.push('', 'يمكنكم السداد نقداً في الصيدلية أو بتحويل بنكك. شكراً لكم.');
   if (s.pharmacy_phone) lines.push(`هاتف الصيدلية: ${s.pharmacy_phone}`);
   return lines.join('\n');

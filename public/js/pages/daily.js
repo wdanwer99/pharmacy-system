@@ -94,6 +94,7 @@ export default async function daily(root) {
             ? html`${moneyH(d.cash_exchanges.total)} <small class="muted">(${num(d.cash_exchanges.count)})</small>` : '—'}</dd>
           ${d.owner_debts.map((o) => html`${o.withdrawn ? html`<dt>مديونية — سحب ${o.owner_name}</dt><dd class="text-danger">${moneyH(o.withdrawn)}</dd>` : ''}
             ${o.repaid ? html`<dt>مديونية — سداد ${o.owner_name}</dt><dd class="text-ok">${moneyH(o.repaid)}</dd>` : ''}`)}
+          ${d.customer_loans ? html`<dt>نقد أُعطي لعملاء (دين)</dt><dd class="text-danger">${moneyH(d.customer_loans)}</dd>` : ''}
           <dt>تالف وإتلاف (بالتكلفة)</dt><dd class="${d.losses.value ? 'text-danger' : ''}">${d.losses.value ? moneyH(d.losses.value) : '—'}</dd>
         </dl></div></div>
 

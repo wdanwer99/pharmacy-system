@@ -135,6 +135,7 @@ export default async function reports(root) {
             ${kv('إجمالي المستلم من العملاء', moneyH(cf.money_in), { total: true })}
             ${kv('− مدفوع للموردين', moneyH(cf.supplier_paid))}
             ${kv('− المصروفات', moneyH(cf.expenses))}
+            ${cf.customer_loans ? kv('− نقد أُعطي لعملاء (دين)', moneyH(cf.customer_loans)) : ''}
             ${kv('صافي حركة النقد', moneyH(cf.net), { total: true, tone: toneOf(cf.net) })}
             ${cf.owner_withdrawn || cf.owner_repaid ? html`
               ${kv('− سحب الملاك (مديونية)', moneyH(cf.owner_withdrawn))}

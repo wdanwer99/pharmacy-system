@@ -65,6 +65,31 @@ function register(router, { db }) {
     };
   }
 
+  /** The pharmacist login an employee uses (null = none). `e` is the employee being edited, if any. */
+  function linkedUser(value, e = null) {
+    if (value === undefined) return e?.user_id ?? null;
+    if (value === null || value === '') return null;
+    const id = Number(value);
+    if (id === e?.user_id) return id;
+    if (!db.prepare("SELECT 1 FROM users WHERE id = ? AND role = 'pharmacist' AND active = 1").get(id)) throw bad('اختر حساب صيدلي فعّال');
+    const other = db.prepare('SELECT name FROM employees WHERE user_id = ?').get(id);
+    if (other) throw bad(`هذا الحساب مرتبط بالموظف ${other.name}`);
+    return id;
+  }
+
+  /** Write an advance and its expense. self_taken: the pharmacist took it from the drawer himself. */
+  function addAdvance(e, { amount, method, date, notes, user, self_taken = 0 }) {
+    const what = self_taken ? 'سلفة أخذها في الوردية' : 'سلفة';
+    const exp = addExpense({ amount, method, date, description: `${what} — ${e.name}${notes ? ` (${notes})` : ''}`, user });
+    const r = db
+      .prepare(
+        `INSERT INTO salary_advances (employee_id, advance_date, amount, method, expense_id, user_id, notes, self_taken)
+         VALUES (?,?,?,?,?,?,?,?)`
+      )
+      .run(e.id, exp.date, amount, method, exp.id, user.id, notes, self_taken);
+    return db.prepare('SELECT * FROM salary_advances WHERE id = ?').get(r.lastInsertRowid);
+  }
+
   // ---------------- Employees ----------------
   // ?period=YYYY-MM adds whether each one was paid for that month.
   router.get('/api/employees', 'admin', ({ query }) => {
@@ -97,8 +122,8 @@ function register(router, { db }) {
   router.post('/api/employees', 'admin', ({ body }) => {
     const f = employeeFields(body);
     const r = db
-      .prepare('INSERT INTO employees (name, job_title, phone, base_salary, hired_at, notes) VALUES (?,?,?,?,?,?)')
-      .run(f.name, f.job_title, f.phone, f.base_salary, f.hired_at, f.notes);
+      .prepare('INSERT INTO employees (name, job_title, phone, base_salary, hired_at, notes, user_id) VALUES (?,?,?,?,?,?,?)')
+      .run(f.name, f.job_title, f.phone, f.base_salary, f.hired_at, f.notes, linkedUser(body.user_id));
     return getEmployee(r.lastInsertRowid);
   });
 
@@ -106,8 +131,8 @@ function register(router, { db }) {
     const e = getEmployee(params.id);
     const f = employeeFields(body);
     const active = body.active === undefined ? e.active : v.bool(body.active);
-    db.prepare('UPDATE employees SET name=?, job_title=?, phone=?, base_salary=?, hired_at=?, notes=?, active=? WHERE id=?')
-      .run(f.name, f.job_title, f.phone, f.base_salary, f.hired_at, f.notes, active, e.id);
+    db.prepare('UPDATE employees SET name=?, job_title=?, phone=?, base_salary=?, hired_at=?, notes=?, active=?, user_id=? WHERE id=?')
+      .run(f.name, f.job_title, f.phone, f.base_salary, f.hired_at, f.notes, active, linkedUser(body.user_id, e), e.id);
     return getEmployee(e.id);
   });
 
@@ -158,13 +183,40 @@ function register(router, { db }) {
     const method = payoutMethod(body.method);
     const notes = v.text(body.notes, 'ملاحظات', { max: 300 });
     const date = v.date(body.advance_date, 'التاريخ');
+    return transaction(db, () => addAdvance(e, { amount, method, date, notes, user }));
+  });
+
+  // ---------------- Cash a pharmacist takes for himself during a shift ----------------
+  // He records it under his own login; it leaves the open shift's drawer and comes off his next salary.
+  // Only the admin sees the record. A mistake is removed like any advance, while its shift is open.
+  router.post('/api/shift-takings', 'user', ({ body, user }) => {
+    const amount = v.money(body.amount, 'المبلغ', { required: true });
+    if (amount <= 0) throw bad('أدخل مبلغاً أكبر من صفر');
+    const notes = v.text(body.notes, 'ملاحظات', { max: 300 });
     return transaction(db, () => {
-      const exp = addExpense({ amount, method, date, description: `سلفة — ${e.name}${notes ? ` (${notes})` : ''}`, user });
-      const r = db
-        .prepare('INSERT INTO salary_advances (employee_id, advance_date, amount, method, expense_id, user_id, notes) VALUES (?,?,?,?,?,?,?)')
-        .run(e.id, exp.date, amount, method, exp.id, user.id, notes);
-      return db.prepare('SELECT * FROM salary_advances WHERE id = ?').get(r.lastInsertRowid);
+      const e = db.prepare('SELECT * FROM employees WHERE user_id = ? AND active = 1').get(user.id);
+      if (!e) throw bad('حسابك غير مرتبط بموظف في صفحة الرواتب — اطلب من المدير ربطه');
+      const a = addAdvance(e, { amount, method: 'drawer', notes, user, self_taken: 1 });
+      return { id: a.id, amount: a.amount };
     });
+  });
+
+  router.get('/api/shift-takings', 'admin', ({ query }) => {
+    const from = v.date(query.from, 'من تاريخ') || v.today().slice(0, 8) + '01';
+    const to = v.date(query.to, 'إلى تاريخ') || v.today();
+    if (from > to) throw bad('تاريخ البداية بعد تاريخ النهاية');
+    const rows = db
+      .prepare(
+        `SELECT a.id, a.employee_id, e.name AS employee_name, a.advance_date, a.created_at, a.amount, a.notes,
+           x.shift_id, sh.closed_at AS shift_closed_at, s.period AS deducted_in
+         FROM salary_advances a JOIN employees e ON e.id = a.employee_id
+         LEFT JOIN expenses x ON x.id = a.expense_id LEFT JOIN shifts sh ON sh.id = x.shift_id
+         LEFT JOIN salary_payments s ON s.id = a.salary_payment_id
+         WHERE a.self_taken = 1 AND a.advance_date BETWEEN ? AND ?
+         ORDER BY a.advance_date DESC, a.id DESC`
+      )
+      .all(from, to);
+    return { from, to, rows };
   });
 
   router.del('/api/salary-advances/:id', 'admin', ({ params }) => {

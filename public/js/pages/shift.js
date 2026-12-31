@@ -25,6 +25,7 @@ function breakdown(s, shift) {
     ${s.cash_exchanged ? line('كاش مقابل بنكك (خرج من الدرج)', s.cash_exchanged, '− ') : ''}
     ${s.owner_withdrawals ? line('سحب مديونية من الدرج', s.owner_withdrawals, '− ') : ''}
     ${s.owner_repayments ? line('سداد مديونية نقداً', s.owner_repayments, '+ ') : ''}
+    ${s.customer_loans ? line('نقد أُعطي لعملاء (دين يدوي)', s.customer_loans, '− ') : ''}
     <dt><b>المتوقع في الدرج</b></dt><dd class="num" style="font-size:1.15rem">${money(s.expected_cash)}</dd>
   </dl>
   <details style="margin-top:12px">
@@ -113,6 +114,10 @@ async function showShift(id) {
             <table class="tbl"><tbody>${d.owner_debts.map((x) => html`<tr><td>${x.owner_name}</td>
               <td>${x.kind === 'withdrawal' ? (x.at_close ? 'سحب عند الإغلاق' : 'سحب من الدرج') : 'سداد نقداً'}</td>
               <td class="num ${x.kind === 'withdrawal' ? 'text-danger' : 'text-ok'}">${num(x.amount)}</td></tr>`)}</tbody></table>` : ''}
+          ${d.customer_debts?.length ? html`<h4 style="margin:14px 0 6px">ديون العملاء اليدوية</h4>
+            <table class="tbl"><tbody>${d.customer_debts.map((x) => html`<tr><td><a href="#/customers/${x.customer_id}" data-close>${x.customer_name}</a></td>
+              <td>${x.kind === 'debt' ? 'نقد من الدرج' : `سداد — ${RECEIPT_LABELS[x.method]}`}</td>
+              <td class="num ${x.kind === 'debt' ? 'text-danger' : 'text-ok'}">${num(x.amount)}</td></tr>`)}</tbody></table>` : ''}
         </div>
       </div>
       <h4 style="margin:14px 0 6px">حركة المبالغ المستلمة (${d.payments.length})</h4>
@@ -143,12 +148,27 @@ function drawerCard(drawer) {
   </div>`;
 }
 
+/** Pharmacist: cash he takes from the drawer for himself, kept as an advance on his salary. */
+function takeCashForm(linked) {
+  return html`<form class="card" id="take-form" style="margin-top:16px">
+    <header><h3>أخذتُ نقداً لنفسي</h3></header>
+    <div class="card-pad">
+      ${linked
+        ? html`<div class="alert-box">سجّل هنا أي مبلغ تأخذه لنفسك من الدرج قبل إغلاق الوردية. يُسجَّل سلفة عليك وتُخصم من راتبك القادم. لا تُدخله مرة أخرى عند الإغلاق.</div>
+          <label class="field"><span>المبلغ *</span><input name="amount" type="text" inputmode="decimal" autocomplete="off" data-money min="0.01" required></label>
+          <label class="field"><span>ملاحظات</span><input name="notes" maxlength="300"></label>
+          <button class="btn primary">تسجيل المبلغ</button>`
+        : html`<p class="muted" style="margin:0">حسابك غير مرتبط بموظف في صفحة الرواتب. اطلب من المدير ربطه لتتمكن من تسجيل ما تأخذه.</p>`}
+    </div>
+  </form>`;
+}
+
 export default async function shiftPage(root) {
   setHeader('الوردية والصندوق');
   const admin = isAdmin();
 
   async function render() {
-    const { shift, summary, drawer, owners = [] } = await GET('/api/shifts/current');
+    const { shift, summary, drawer, owners = [], can_take_cash } = await GET('/api/shifts/current');
     root.innerHTML = html`
       ${admin && drawer ? drawerCard(drawer) : ''}
       <div class="cards c2">
@@ -188,6 +208,7 @@ export default async function shiftPage(root) {
               </div>
             </form>`}
       </div>
+      ${!admin && shift ? takeCashForm(can_take_cash) : ''}
       ${admin
         ? html`<div class="card" style="margin-top:16px">
             <header><h3>سجل الورديات</h3>
@@ -205,6 +226,19 @@ export default async function shiftPage(root) {
         const res = await POST('/api/shifts/open', formData(e.target));
         await render();
         openedResult(res.shift);
+      });
+    });
+
+    $('#take-form', root)?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const form = e.target;
+      const d = formData(form);
+      const msg = `تسجيل ${money(plainNumber(d.amount))} أخذتها لنفسك من الدرج؟\nتُخصم من راتبك القادم، ولا يمكن حذفها إلا من المدير.`;
+      if (!(await confirmDialog(msg, { okText: 'تسجيل' }))) return;
+      busy(e.submitter, async () => {
+        await POST('/api/shift-takings', d);
+        form.reset();
+        toast('تم تسجيل المبلغ');
       });
     });
 

@@ -23,6 +23,7 @@ function createApp({ db, config }) {
   require('./api/salaries').register(router, { db });
   require('./api/cash-exchanges').register(router, { db });
   require('./api/owner-debts').register(router, { db });
+  require('./api/customer-debts').register(router, { db });
   require('./api/scanner').register(router, {
     db, httpsPort: config.httpsPort || 0, phoneAddresses: config.phoneAddresses || (() => []),
   });

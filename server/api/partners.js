@@ -5,6 +5,7 @@ const { transaction } = require('../db');
 const v = require('../validate');
 const { isAdmin, hideCosts } = require('../security');
 const { packSize } = require('./inventory');
+const customerDebts = require('./customer-debts');
 
 function register(router, { db, inventory }) {
   // ---------------- Customers ----------------
@@ -27,7 +28,8 @@ function register(router, { db, inventory }) {
         `SELECT c.*,
            (SELECT COUNT(*) FROM sales s WHERE s.customer_id = c.id AND s.status = 'completed') AS sales_count,
            (SELECT COALESCE(SUM(s.total),0) FROM sales s WHERE s.customer_id = c.id AND s.status = 'completed') AS sales_total,
-           (SELECT COALESCE(SUM(s.total - s.paid),0) FROM sales s WHERE s.customer_id = c.id AND s.status = 'completed') AS balance
+           ROUND((SELECT COALESCE(SUM(s.total - s.paid),0) FROM sales s WHERE s.customer_id = c.id AND s.status = 'completed')
+             + (SELECT COALESCE(SUM(CASE WHEN d.kind = 'debt' THEN d.amount ELSE -d.amount END),0) FROM customer_debts d WHERE d.customer_id = c.id), 2) AS balance
          FROM customers c WHERE ${where} ORDER BY c.name LIMIT 1000`
       )
       .all(p);
@@ -45,8 +47,12 @@ function register(router, { db, inventory }) {
     c.prescriptions = db
       .prepare('SELECT * FROM prescriptions WHERE customer_id = ? ORDER BY id DESC LIMIT 200')
       .all(c.id);
+    c.debts = customerDebts.entriesOf(db, c.id);
+    c.manual_balance = customerDebts.manualBalance(db, c.id);
+    // Every unpaid invoice counts, not only the ones listed above.
     c.balance = v.round2(
-      c.sales.filter((s) => s.status === 'completed').reduce((a, s) => a + (s.total - s.paid), 0)
+      c.manual_balance +
+        db.prepare("SELECT COALESCE(SUM(total - paid), 0) AS v FROM sales WHERE customer_id = ? AND status = 'completed'").get(c.id).v
     );
     return c;
   });
@@ -71,6 +77,7 @@ function register(router, { db, inventory }) {
         db.prepare('SELECT 1 FROM prescriptions WHERE customer_id = ? LIMIT 1').get(id)) {
       throw bad('لا يمكن حذف عميل لديه فواتير أو وصفات');
     }
+    if (db.prepare('SELECT 1 FROM customer_debts WHERE customer_id = ? LIMIT 1').get(id)) throw bad('لا يمكن حذف عميل لديه ديون مسجلة');
     db.prepare('DELETE FROM customers WHERE id = ?').run(id);
     return { ok: true };
   });

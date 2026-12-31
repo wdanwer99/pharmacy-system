@@ -64,6 +64,7 @@ function sectionHtml(id, { r, inv, fin }, top) {
           ${row('إجمالي المستلم من العملاء', amt(cf.money_in))}
           ${row('يُخصم: مدفوع للموردين', amt(-cf.supplier_paid))}
           ${row('يُخصم: المصروفات', amt(-cf.expenses))}
+          ${cf.customer_loans ? row('يُخصم: نقد أُعطي لعملاء (دين)', amt(-cf.customer_loans)) : ''}
           ${row('صافي حركة النقد', amt(cf.net), { strong: true })}
           ${cf.owner_withdrawn || cf.owner_repaid ? html`
             ${row('يُخصم: سحب الملاك (مديونية)', amt(-cf.owner_withdrawn))}

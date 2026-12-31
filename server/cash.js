@@ -7,6 +7,7 @@
 //   supplier_payments  money paid to suppliers for received purchase orders
 //   cash_exchanges     cash handed out for a Bankak transfer of the same amount
 //   owner_debts        money an admin took from the pharmacy (and paid back): مديونية
+//   customer_debts     cash lent to a customer without a sale, and payments of such manual debts
 // A row that touches the physical drawer carries the shift it happened in, so the cash
 // that should be in the drawer when a shift closes can be worked out exactly.
 const { HttpError } = require('./http');
@@ -16,6 +17,22 @@ const v = require('./validate');
 const RECEIPT_METHODS = ['cash', 'bank', 'card'];
 /** Where money going out comes from: the till drawer, other cash (safe/owner), or the bank. */
 const PAYOUT_METHODS = ['drawer', 'cash', 'bank'];
+
+/** All money received from customers, as a FROM source: invoice payments and refunds, and payments of manual debts. */
+const RECEIPTS = `(SELECT amount, method, shift_id, created_at FROM sale_payments
+  UNION ALL SELECT amount, method, shift_id, created_at FROM customer_debts WHERE kind = 'payment')`;
+
+/** What customers owe now: unpaid invoices and manual debts. */
+function receivables(db) {
+  return v.round2(
+    db
+      .prepare(
+        `SELECT (SELECT COALESCE(SUM(total - paid), 0) FROM sales WHERE status = 'completed' AND total - paid > 0.005)
+           + (SELECT COALESCE(SUM(CASE WHEN kind = 'debt' THEN amount ELSE -amount END), 0) FROM customer_debts) AS v`
+      )
+      .get().v
+  );
+}
 
 function currentShift(db) {
   return db.prepare('SELECT * FROM shifts WHERE closed_at IS NULL ORDER BY id DESC LIMIT 1').get() || null;
@@ -80,7 +97,7 @@ function shiftSummary(db, shift) {
       `SELECT method,
          COALESCE(SUM(CASE WHEN amount > 0 THEN amount END), 0) AS received,
          COALESCE(SUM(CASE WHEN amount < 0 THEN -amount END), 0) AS refunded
-       FROM sale_payments WHERE shift_id = ? GROUP BY method`
+       FROM ${RECEIPTS} WHERE shift_id = ? GROUP BY method`
     )
     .all(shift.id);
   const of = (m, k) => receipts.find((r) => r.method === m)?.[k] || 0;
@@ -124,13 +141,17 @@ function shiftSummary(db, shift) {
     .get(shift.id);
   s.owner_withdrawals = v.round2(debts.taken);
   s.owner_repayments = v.round2(debts.repaid);
+  // Cash lent to customers from the drawer (manual debts).
+  s.customer_loans = v.round2(
+    db.prepare("SELECT COALESCE(SUM(amount), 0) AS v FROM customer_debts WHERE shift_id = ? AND method = 'drawer'").get(shift.id).v
+  );
   s.expected_cash = v.round2(
     s.opening_cash + s.cash_received - s.cash_refunded - s.drawer_expenses - s.drawer_supplier_payments - s.cash_exchanged
-      - s.owner_withdrawals + s.owner_repayments
+      - s.owner_withdrawals + s.owner_repayments - s.customer_loans
   );
   return s;
 }
 
 module.exports = {
-  RECEIPT_METHODS, PAYOUT_METHODS, currentShift, carriedCash, drawerNow, requireShift, shiftFor, recordSalePayment, recordCashExchange, shiftSummary,
+  RECEIPT_METHODS, PAYOUT_METHODS, RECEIPTS, receivables, currentShift, carriedCash, drawerNow, requireShift, shiftFor, recordSalePayment, recordCashExchange, shiftSummary,
 };

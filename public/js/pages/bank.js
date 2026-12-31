@@ -67,7 +67,7 @@ export default async function bank(root) {
 
   function editRef(row) {
     modal({
-      title: row.invoice_no ? `رقم عملية بنكك — فاتورة ${row.invoice_no}` : 'رقم عملية بنكك — كاش مقابل بنكك',
+      title: `رقم عملية بنكك — ${row.invoice_no ? `فاتورة ${row.invoice_no}` : row.kind === 'debt' ? `سداد دين ${row.customer_name}` : 'كاش مقابل بنكك'}`,
       body: html`<form id="rf"><p>المبلغ: <b>${num(row.amount)}</b> — ${dateTime(row.created_at)}</p>
         <label class="field"><span>رقم العملية — أكثر من رقم؟ افصل بفاصلة</span>
           <input name="bank_ref" maxlength="250" autocapitalize="characters" spellcheck="false" dir="ltr" autocomplete="off" value="${row.bank_ref || ''}" placeholder="مثال: 4821, 7390" style="letter-spacing:.1em;font-size:1.2rem"></label>
