@@ -189,6 +189,9 @@ button.stat:hover:not(:disabled) { border-color: var(--primary); }
 button.stat:disabled { cursor: default; opacity: .65; }
 .add-need { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .add-need .qty-edit { width: 64px; }
+.bulk-bar { position: sticky; bottom: 12px; z-index: 10; margin-top: 16px; padding: 10px 14px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; box-shadow: var(--shadow-lg); }
+.bulk-bar[hidden] { display: none; }
+.bulk-bar .spacer { flex: 1; }
 .stat-label { color: var(--muted); font-size: .86rem; }
 .stat-value { font-size: 1.6rem; font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; }
 .stat-sub { color: var(--muted); font-size: .8rem; }

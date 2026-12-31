@@ -153,3 +153,27 @@ test('the admin edits any item and marks items as ordered; an ordered item can b
   assert.equal((await call('admin', 'DELETE', `/api/needs/${pen.id}`, {})).status, 404);
   assert.ok(!(await call('admin', 'GET', '/api/needs')).data.some((r) => r.id === pen.id));
 });
+
+test('several ticked alert items are added together; ones already on the list are skipped; all or nothing', async () => {
+  await call('admin', 'POST', '/api/medicines/import', {
+    rows: [
+      { name: 'جماعي أ', sell_price: 500, cost_price: 300, min_stock: 10, quantity: 4, expiry_date: v.today(300) },
+      { name: 'جماعي ب', sell_price: 500, cost_price: 300, min_stock: 10, quantity: 5, expiry_date: v.today(300) },
+    ],
+  });
+  const [a, b] = [await medId('جماعي أ'), await medId('جماعي ب')];
+  const listed = async () => (await call('ph', 'GET', '/api/needs')).data.filter((r) => r.medicine_id === a || r.medicine_id === b);
+
+  assert.equal((await call('ph', 'POST', '/api/needs/bulk', { items: [] })).status, 400);
+  assert.equal((await call('ph', 'POST', '/api/needs/bulk', { items: [{ medicine_id: a, quantity: 2 }, { medicine_id: b, quantity: 0 }] })).status, 400);
+  assert.equal((await call('ph', 'POST', '/api/needs/bulk', { items: [{ medicine_id: a, quantity: 2 }, { medicine_id: 99999, quantity: 1 }] })).status, 404);
+  assert.equal((await listed()).length, 0); // a failed request adds nothing
+
+  await call('ph', 'POST', '/api/needs', { medicine_id: a, quantity: 3 });
+  const res = await call('ph', 'POST', '/api/needs/bulk', { items: [{ medicine_id: a, quantity: 7 }, { medicine_id: b, quantity: 6 }] });
+  assert.equal(res.status, 200, JSON.stringify(res.data));
+  assert.deepEqual(res.data, { added: 1, skipped: 1, items: [{ medicine_id: a, quantity: 3 }, { medicine_id: b, quantity: 6 }] });
+  const rows = await listed();
+  assert.equal(rows.find((r) => r.medicine_id === a).quantity, 3);
+  assert.deepEqual([rows.find((r) => r.medicine_id === b).quantity, rows.find((r) => r.medicine_id === b).note], [6, 'من التنبيهات: مخزون منخفض (5 من 10)']);
+});

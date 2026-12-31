@@ -48,6 +48,34 @@ function register(router, { db }) {
     return { id: Number(id), merged: false };
   }
 
+  /**
+   * Add several chosen medicines at once, all or nothing. One already on the open list is skipped, not increased.
+   * `items` in the result is what the open list now holds for each chosen medicine.
+   */
+  function addChosen(chosen, user, noteFor) {
+    if (!Array.isArray(chosen) || !chosen.length) throw bad('اختر صنفاً واحداً على الأقل');
+    const listed = db.prepare("SELECT quantity FROM order_needs WHERE status = 'open' AND medicine_id = ?");
+    const items = new Map();
+    let added = 0;
+    let skipped = 0;
+    transaction(db, () => {
+      for (const it of chosen) {
+        const id = v.id(it?.medicine_id, 'الصنف');
+        const quantity = v.int(it?.quantity, 'الكمية', { required: true, min: 1 });
+        const med = id && db.prepare('SELECT id, name FROM medicines WHERE id = ?').get(id);
+        if (!med) throw notFound('الدواء غير موجود');
+        const same = listed.get(id);
+        if (same) skipped++;
+        else {
+          addNeed({ medicine_id: id, name: med.name, quantity, note: noteFor(id), user_id: user.id });
+          added++;
+        }
+        items.set(id, same ? same.quantity : quantity);
+      }
+    });
+    return { added, skipped, items: [...items].map(([medicine_id, quantity]) => ({ medicine_id, quantity })) };
+  }
+
   router.get('/api/needs', 'user', ({ query, user }) => {
     const status = query.status === 'ordered' ? 'ordered' : 'open';
     const rows = db
@@ -149,30 +177,24 @@ function register(router, { db }) {
   // Add the chosen suggestions to the list (quantities as edited, in boxes). Items already on the list are skipped.
   router.post('/api/needs/reorder', 'user', ({ body, user }) => {
     const p = reorderParams(body);
-    const items = Array.isArray(body.items) ? body.items : [];
-    if (!items.length) throw bad('اختر صنفاً واحداً على الأقل');
     const byId = new Map(reorderSuggestions(p).map((s) => [s.medicine_id, s]));
-    let added = 0;
-    let skipped = 0;
-    transaction(db, () => {
-      for (const it of items) {
-        const id = v.id(it.medicine_id, 'الصنف');
-        const quantity = v.int(it.quantity, 'الكمية', { required: true, min: 1 });
-        const med = db.prepare('SELECT id, name FROM medicines WHERE id = ?').get(id);
-        if (!med) throw notFound('الدواء غير موجود');
-        if (db.prepare("SELECT 1 FROM order_needs WHERE status = 'open' AND medicine_id = ?").get(id)) {
-          skipped++;
-          continue;
-        }
-        const s = byId.get(id);
-        const note = s
-          ? `حسب المبيعات: ~${s.daily} يومياً${s.days_left !== null ? `، المخزون يكفي ${s.days_left} يوم` : ''}`
-          : 'حسب المبيعات';
-        addNeed({ medicine_id: id, name: med.name, quantity, note, user_id: user.id });
-        added++;
-      }
+    const { added, skipped } = addChosen(body.items, user, (id) => {
+      const s = byId.get(id);
+      return s
+        ? `حسب المبيعات: ~${s.daily} يومياً${s.days_left !== null ? `، المخزون يكفي ${s.days_left} يوم` : ''}`
+        : 'حسب المبيعات';
     });
     return { added, skipped };
+  });
+
+  // Add the items ticked on the alerts page (quantities as edited, in boxes). Items already on the list are skipped.
+  router.post('/api/needs/bulk', 'user', ({ body, user }) => {
+    const stockOf = db.prepare(`SELECT ${STOCK_SELECT} FROM medicines m WHERE m.id = :id`);
+    return addChosen(body.items, user, (id) => {
+      const m = stockOf.get({ id, today: v.today() });
+      if (m.stock <= 0) return 'من التنبيهات: نفد من المخزون';
+      return m.stock <= m.min_stock ? `من التنبيهات: مخزون منخفض (${m.stock} من ${m.min_stock})` : 'من التنبيهات';
+    });
   });
 
   router.put('/api/needs/:id', 'user', ({ params, body, user }) => {

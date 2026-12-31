@@ -1,7 +1,7 @@
 // Stock and expiry alerts, most urgent first: out of stock, low stock, expired on the shelf, expiring soon.
 // Each row says how urgent it is (sales pace, days of stock left) and who to order from, and an out-of-stock
-// or low item can be added to the next order list from here.
-import { GET, POST, html, $, num, ltr, expiryBadge, empty, downloadCsv, today, isAdmin, stockText, packOf, BOX, busy, toast } from '../core.js';
+// or low item can be added to the next order list from here, one at a time or several ticked together.
+import { GET, POST, html, $, $$, num, ltr, expiryBadge, empty, downloadCsv, today, isAdmin, stockText, packOf, BOX, busy, toast } from '../core.js';
 import { setHeader, refreshBadges } from '../main.js';
 import { icon } from '../icons.js';
 import { printAlerts } from '../alerts-print.js';
@@ -40,10 +40,15 @@ export default async function alerts(root) {
       <button type="button" class="btn sm primary" data-add="${m.id}">أضف للطلبية</button></span>`;
   };
 
+  // Tick box to add several items together; none once the item is on the next order list.
+  const checkCell = (m) => (m.on_list != null ? '' : html`<input type="checkbox" data-check="${m.id}" aria-label="تحديد ${m.name}">`);
+
   const medTable = (rows, low) => html`<div class="table-wrap"><table class="tbl">
-    <thead><tr><th>الدواء</th><th class="num">${low ? 'المخزون' : 'الحالة'}</th><th class="num">الحد الأدنى</th>
+    <thead><tr><th style="width:36px"><input type="checkbox" data-check-all aria-label="تحديد الكل"></th>
+      <th>الدواء</th><th class="num">${low ? 'المخزون' : 'الحالة'}</th><th class="num">الحد الأدنى</th>
       <th class="num">مبيعات 30 يوماً</th>${low ? html`<th class="num">يكفي لـ</th>` : ''}<th>آخر مورد</th><th>الطلبية القادمة</th></tr></thead>
     <tbody>${rows.map((m) => html`<tr>
+      <td data-tick="${m.id}">${checkCell(m)}</td>
       ${nameCell(m.id, m.name, m.barcode)}
       <td class="num">${low
         ? html`<span class="badge warn">${stockText(m.stock, m)}</span>`
@@ -82,14 +87,73 @@ export default async function alerts(root) {
       ${SECTIONS.map((s) => html`<button type="button" class="stat ${s.rows.length ? s.tone : ''}" data-jump="${s.id}" ${s.rows.length ? '' : 'disabled'}>
         <div class="stat-label">${s.label}</div><div class="stat-value">${num(s.rows.length)}</div></button>`)}
     </div>
-    ${short ? html`<p class="muted" style="margin:-6px 0 14px">${num(short)} صنف ناقص — يمكنك إضافة كل صنف للطلبية القادمة بالكمية المقترحة من الجدول.</p>` : ''}
+    ${short ? html`<p class="muted" style="margin:-6px 0 14px">${num(short)} صنف ناقص — حدد الأصناف التي تريدها وأضفها معاً للطلبية القادمة، أو أضف كل صنف وحده. يمكنك تعديل الكمية المقترحة قبل الإضافة.</p>` : ''}
     <div class="stack">
       ${SECTIONS.some((s) => s.rows.length)
         ? SECTIONS.filter((s) => s.rows.length).map((s) => html`<div class="card" id="sec-${s.id}">
             <header><h3 class="text-${s.tone}">${s.label} (${num(s.rows.length)})</h3>${hints[s.id]}</header>
             ${body[s.id]()}</div>`)
         : html`<div class="card">${empty('لا توجد تنبيهات — المخزون والصلاحيات سليمة')}</div>`}
+    </div>
+    <div class="card bulk-bar" id="bulk-bar" hidden>
+      <b id="bulk-count" aria-live="polite"></b><span class="spacer"></span>
+      <button type="button" class="btn" id="bulk-clear">إلغاء التحديد</button>
+      <button type="button" class="btn primary" id="bulk-add">${icon('plus')} أضف المحدد للطلبية</button>
     </div>`;
+
+  const shortItems = new Map([...d.out_of_stock, ...d.low_stock].map((m) => [m.id, m]));
+  const quantityOf = (id) => Math.floor(Number($(`[data-qty="${id}"]`, root).value) || 0);
+  const ticked = () => $$('[data-check]', root).filter((c) => c.checked).map((c) => Number(c.dataset.check));
+
+  /** Match each table's "select all" box and the bulk bar to what is ticked. */
+  function syncBulk() {
+    $$('[data-check-all]', root).forEach((all) => {
+      const boxes = $$('[data-check]', all.closest('table'));
+      const n = boxes.filter((c) => c.checked).length;
+      all.disabled = !boxes.length;
+      all.checked = n > 0 && n === boxes.length;
+      all.indeterminate = n > 0 && n < boxes.length;
+    });
+    const n = ticked().length;
+    $('#bulk-bar', root).hidden = !n;
+    $('#bulk-count', root).textContent = `المحدد: ${num(n)} صنف`;
+  }
+  /** Show an item as being on the next order list. */
+  function markListed(id, quantity) {
+    const m = shortItems.get(id);
+    m.on_list = quantity;
+    $(`[data-order="${id}"]`, root).innerHTML = orderCell(m).toString();
+    $(`[data-tick="${id}"]`, root).innerHTML = '';
+  }
+
+  $$('[data-check-all]', root).forEach((all) =>
+    all.addEventListener('change', () => {
+      $$('[data-check]', all.closest('table')).forEach((c) => (c.checked = all.checked));
+      syncBulk();
+    })
+  );
+  $$('[data-check]', root).forEach((c) => c.addEventListener('change', syncBulk));
+  $('#bulk-clear', root).addEventListener('click', () => {
+    $$('[data-check]', root).forEach((c) => (c.checked = false));
+    syncBulk();
+  });
+  $('#bulk-add', root).addEventListener('click', (e) => {
+    const items = ticked().map((id) => ({ medicine_id: id, quantity: quantityOf(id) }));
+    if (!items.length) return;
+    const wrong = items.find((x) => x.quantity < 1);
+    if (wrong) {
+      $(`[data-qty="${wrong.medicine_id}"]`, root).focus();
+      return toast(`أدخل كمية صحيحة لـ "${shortItems.get(wrong.medicine_id).name}"`, 'error');
+    }
+    busy(e.currentTarget, async () => {
+      const res = await POST('/api/needs/bulk', { items });
+      res.items.forEach((x) => markListed(x.medicine_id, x.quantity));
+      syncBulk();
+      toast(`تمت إضافة ${num(res.added)} صنف إلى الطلبية القادمة${res.skipped ? ` (${num(res.skipped)} موجود مسبقاً)` : ''}`);
+      refreshBadges();
+    });
+  });
+  syncBulk();
 
   root.querySelectorAll('[data-jump]').forEach((b) =>
     b.addEventListener('click', () => $(`#sec-${b.dataset.jump}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }))
@@ -97,14 +161,14 @@ export default async function alerts(root) {
   root.querySelectorAll('[data-add]').forEach((b) =>
     b.addEventListener('click', () => {
       const id = Number(b.dataset.add);
-      const m = [...d.out_of_stock, ...d.low_stock].find((x) => x.id === id);
-      const quantity = Math.floor(Number($(`[data-qty="${id}"]`, root).value) || 0);
+      const m = shortItems.get(id);
+      const quantity = quantityOf(id);
       if (quantity < 1) return toast('أدخل كمية صحيحة', 'error');
       busy(b, async () => {
         const note = m.stock <= 0 ? 'من التنبيهات: نفد من المخزون' : `من التنبيهات: مخزون منخفض (${m.stock} من ${m.min_stock})`;
         await POST('/api/needs', { medicine_id: id, quantity, note });
-        m.on_list = quantity;
-        $(`[data-order="${id}"]`, root).innerHTML = orderCell(m).toString();
+        markListed(id, quantity);
+        syncBulk();
         toast(`أُضيف "${m.name}" للطلبية القادمة`);
         refreshBadges();
       });
