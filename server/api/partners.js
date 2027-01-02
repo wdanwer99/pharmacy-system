@@ -203,7 +203,11 @@ function register(router, { db, inventory }) {
     email: v.text(b.email, 'البريد', { max: 150 }),
     address: v.text(b.address, 'العنوان', { max: 300 }),
     notes: v.text(b.notes, 'ملاحظات', { max: 1000 }),
+    bank_account: v.bankAccount(b.bank_account),
+    bank_account_name: v.text(b.bank_account_name, 'اسم صاحب حساب بنكك', { max: 150 }),
   });
+  /** Only the admin sees when a supplier is paid next and the Bankak account to pay him on. */
+  const hidePayInfo = (s) => (delete s.next_payment_date, delete s.bank_account, delete s.bank_account_name);
 
   router.get('/api/suppliers', 'user', ({ query, user }) => {
     const all = query.all === '1';
@@ -216,7 +220,7 @@ function register(router, { db, inventory }) {
          FROM suppliers s ${all ? '' : 'WHERE s.active = 1'} ORDER BY s.name`
       )
       .all();
-    if (!isAdmin(user)) rows.forEach((r) => (delete r.received_total, delete r.balance, delete r.next_payment_date));
+    if (!isAdmin(user)) rows.forEach((r) => (delete r.received_total, delete r.balance, hidePayInfo(r)));
     return rows;
   });
 
@@ -226,7 +230,7 @@ function register(router, { db, inventory }) {
     s.orders = db.prepare('SELECT * FROM purchase_orders WHERE supplier_id = ? ORDER BY id DESC LIMIT 200').all(s.id);
     if (!isAdmin(user)) {
       s.orders.forEach((o) => (delete o.total, delete o.paid));
-      delete s.next_payment_date;
+      hidePayInfo(s);
     }
     return s;
   });
@@ -234,19 +238,24 @@ function register(router, { db, inventory }) {
   router.post('/api/suppliers', 'admin', ({ body }) => {
     const s = readSupplier(body);
     const r = db
-      .prepare('INSERT INTO suppliers (name, contact_person, phone, email, address, notes) VALUES (:name,:contact_person,:phone,:email,:address,:notes)')
+      .prepare(`INSERT INTO suppliers (name, contact_person, phone, email, address, notes, bank_account, bank_account_name)
+         VALUES (:name,:contact_person,:phone,:email,:address,:notes,:bank_account,:bank_account_name)`)
       .run(s);
     return db.prepare('SELECT * FROM suppliers WHERE id = ?').get(r.lastInsertRowid);
   });
 
   router.put('/api/suppliers/:id', 'admin', ({ params, body }) => {
-    const s = readSupplier(body);
-    s.id = Number(params.id);
+    const old = db.prepare('SELECT * FROM suppliers WHERE id = ?').get(Number(params.id));
+    if (!old) throw notFound('المورد غير موجود');
+    // A page opened before the Bankak fields existed does not send them: keep what is saved.
+    const { bank_account, bank_account_name } = old;
+    const s = readSupplier({ bank_account, bank_account_name, ...body });
+    s.id = old.id;
     s.active = body.active === undefined ? 1 : v.bool(body.active);
-    const r = db
-      .prepare('UPDATE suppliers SET name=:name, contact_person=:contact_person, phone=:phone, email=:email, address=:address, notes=:notes, active=:active WHERE id=:id')
-      .run(s);
-    if (!r.changes) throw notFound('المورد غير موجود');
+    db.prepare(
+      `UPDATE suppliers SET name=:name, contact_person=:contact_person, phone=:phone, email=:email, address=:address, notes=:notes,
+         bank_account=:bank_account, bank_account_name=:bank_account_name, active=:active WHERE id=:id`
+    ).run(s);
     return db.prepare('SELECT * FROM suppliers WHERE id = ?').get(s.id);
   });
 

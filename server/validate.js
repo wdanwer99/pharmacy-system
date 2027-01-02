@@ -71,6 +71,18 @@ function bankRef(v) {
   return [...new Set(refs)].join(', ');
 }
 
+/** A Bankak account number, or null. Arabic digits become 0-9; spaces and dashes are removed. */
+function bankAccount(v) {
+  const s = (v == null ? '' : String(v))
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x660))
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x6f0))
+    .replace(/[\s-]/g, '')
+    .toUpperCase();
+  if (!s) return null;
+  if (!/^[A-Z0-9]{4,30}$/.test(s)) throw bad('رقم حساب بنكك غير صحيح: من 4 إلى 30 خانة (أرقام أو حروف إنجليزية)');
+  return s;
+}
+
 /** The separate numbers in a stored bank_ref ("1234, 5678" -> ["1234", "5678"]). */
 const bankRefList = (s) => (s ? String(s).split(/,\s*/).filter(Boolean) : []);
 
@@ -86,4 +98,4 @@ function today(offsetDays = 0) {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
 
-module.exports = { text, money, int, date, id, bankRef, bankRefList, bool, round2, today };
+module.exports = { text, money, int, date, id, bankRef, bankRefList, bankAccount, bool, round2, today };

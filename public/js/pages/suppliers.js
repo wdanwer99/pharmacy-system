@@ -1,7 +1,7 @@
 import { GET, POST, PUT, html, $, num, moneyH, modal, busy, toast, formData, empty, showError, dateOnly, isAdmin } from '../core.js';
 import { setHeader } from '../main.js';
 import { icon } from '../icons.js';
-import { supplierPaymentDialog, nextPaymentBadge } from './supplier-detail.js';
+import { supplierPaymentDialog, nextPaymentBadge, bankAccountText } from './supplier-detail.js';
 
 function supplierForm(s, onSaved) {
   modal({
@@ -12,6 +12,8 @@ function supplierForm(s, onSaved) {
       <label class="field"><span>الهاتف</span><input name="phone" dir="ltr" value="${s?.phone || ''}"></label>
       <label class="field"><span>البريد الإلكتروني</span><input name="email" dir="ltr" type="email" value="${s?.email || ''}"></label>
       <label class="field"><span>العنوان</span><input name="address" value="${s?.address || ''}"></label>
+      <label class="field"><span>رقم حساب بنكك</span><input name="bank_account" dir="ltr" inputmode="numeric" autocomplete="off" maxlength="40" value="${s?.bank_account || ''}"></label>
+      <label class="field"><span>اسم صاحب الحساب</span><input name="bank_account_name" autocomplete="off" maxlength="150" value="${s?.bank_account_name || ''}"></label>
       <label class="field span-2"><span>ملاحظات</span><textarea name="notes">${s?.notes || ''}</textarea></label>
       ${s ? html`<label class="check"><input type="checkbox" name="active" ${s.active ? 'checked' : ''}> مورد فعال</label>` : ''}
       </div><button class="btn primary">حفظ</button></form>`,
@@ -40,7 +42,8 @@ export default async function suppliers(root) {
   async function load() {
     rows = await GET('/api/suppliers' + ($('#all').checked ? '?all=1' : '')).catch((e) => (showError(e), []));
     $('#rows').innerHTML = rows.length
-      ? rows.map((s) => html`<tr class="${s.active ? '' : 'muted-row'}"><td><b>${s.name}</b>${s.address ? html`<div class="muted"><small>${s.address}</small></div>` : ''}</td>
+      ? rows.map((s) => html`<tr class="${s.active ? '' : 'muted-row'}"><td><b>${s.name}</b>${s.address ? html`<div class="muted"><small>${s.address}</small></div>` : ''}
+            ${s.bank_account ? html`<div class="muted"><small>${bankAccountText(s)}</small></div>` : ''}</td>
           <td>${s.contact_person || ''}</td><td dir="ltr" style="text-align:right">${s.phone || ''}</td>
           <td class="num">${num(s.orders_count)}</td>${admin ? html`<td class="num">${moneyH(s.received_total)}</td>
             <td class="num">${s.balance > 0.005 ? html`<b class="text-danger">${moneyH(s.balance)}</b>` : '—'}</td>

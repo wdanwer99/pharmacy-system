@@ -466,6 +466,9 @@ function openDatabase(file, { backupDir = null } = {}) {
   // Supplier accounts: the agreed date of the next payment, and one payment split over several orders
   // shares a group_id (the id of its first row).
   addColumn(db, 'suppliers', 'next_payment_date', 'TEXT');
+  // The supplier's own Bankak account, to transfer payments to.
+  addColumn(db, 'suppliers', 'bank_account', 'TEXT');
+  addColumn(db, 'suppliers', 'bank_account_name', 'TEXT');
   addColumn(db, 'supplier_payments', 'group_id', 'INTEGER');
   // Boxes of several strips. Stock, cost_price and sell_price stay per strip (the smallest unit sold);
   // pack_size is the number of strips in a box (1 = no boxes) and pack_price the price of a whole box.

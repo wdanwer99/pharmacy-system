@@ -125,3 +125,23 @@ test('deleting a split payment removes all of its parts', async () => {
   assert.deepEqual([orderPaid(po1.id), orderPaid(po2.id)], [0, 2500]);
   assert.equal((await listed()).balance, 1500);
 });
+
+test('a supplier has a Bankak account that only the admin sees', async () => {
+  const made = await call('admin', 'POST', '/api/suppliers', { name: 'مورد بنكك', bank_account: '١٢٣ 45-67', bank_account_name: 'أحمد علي' });
+  assert.equal(made.status, 200, JSON.stringify(made.data));
+  assert.deepEqual([made.data.bank_account, made.data.bank_account_name], ['1234567', 'أحمد علي']);
+  const url = `/api/suppliers/${made.data.id}`;
+  assert.equal((await call('admin', 'GET', url + '/statement')).data.supplier.bank_account, '1234567');
+  assert.equal((await call('admin', 'GET', '/api/suppliers')).data.find((s) => s.id === made.data.id).bank_account, '1234567');
+
+  const seen = [(await call('ph', 'GET', url)).data, (await call('ph', 'GET', '/api/suppliers')).data.find((s) => s.id === made.data.id)];
+  for (const s of seen) assert.ok(s.name && !('bank_account' in s) && !('bank_account_name' in s));
+  assert.equal((await call('ph', 'GET', url + '/statement')).status, 403);
+
+  assert.equal((await call('admin', 'PUT', url, { name: 'مورد بنكك', bank_account: '12' })).status, 400);
+  // Not sent: kept. Sent empty: cleared.
+  assert.equal((await call('admin', 'PUT', url, { name: 'اسم جديد' })).data.bank_account, '1234567');
+  const cleared = (await call('admin', 'PUT', url, { name: 'اسم جديد', bank_account: '', bank_account_name: '' })).data;
+  assert.deepEqual([cleared.bank_account, cleared.bank_account_name], [null, null]);
+  assert.equal((await call('admin', 'PUT', '/api/suppliers/99999', { name: 'x' })).status, 404);
+});

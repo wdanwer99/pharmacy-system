@@ -22,6 +22,37 @@ export function nextPaymentBadge(date) {
   return html`<span dir="ltr">${dateOnly(date)}</span>${text ? html` <span class="badge ${tone}">${text}</span>` : ''}`;
 }
 
+/** The supplier's Bankak account with a copy button, or nothing when none is saved. */
+export const bankAccountText = (s) => (s.bank_account
+  ? html`<span>بنكك: <b dir="ltr">${s.bank_account}</b>${s.bank_account_name ? html` — ${s.bank_account_name}` : ''}
+      <button type="button" class="icon-btn" data-copy="${s.bank_account}" title="نسخ رقم الحساب" aria-label="نسخ رقم حساب بنكك">${icon('copy', 16)}</button></span>`
+  : '');
+
+async function copyText(text) {
+  // The clipboard API only works on https or this computer; the old way covers plain http from another device.
+  if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text);
+  const focused = document.activeElement;
+  const box = document.createElement('textarea');
+  box.value = text;
+  box.style.cssText = 'position:fixed;opacity:0';
+  document.body.append(box);
+  box.select();
+  const ok = document.execCommand('copy');
+  box.remove();
+  focused?.focus?.();
+  if (!ok) throw new Error('copy failed');
+}
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest?.('[data-copy]');
+  if (!b) return;
+  try {
+    await copyText(b.dataset.copy);
+    toast(`تم نسخ رقم الحساب ${b.dataset.copy}`);
+  } catch {
+    toast('تعذر النسخ — انسخ الرقم يدوياً', 'error');
+  }
+});
+
 /** Record a payment to a supplier. onDone(result) after saving. */
 export function supplierPaymentDialog(supplier, onDone) {
   const owed = supplier.balance;
@@ -29,6 +60,7 @@ export function supplierPaymentDialog(supplier, onDone) {
     title: `دفعة للمورد: ${supplier.name}`,
     body: html`<form id="spay">
       <p>المستحق له: <b>${money(owed)}</b></p>
+      ${supplier.bank_account ? html`<p>${bankAccountText(supplier)}</p>` : ''}
       <label class="field"><span>المبلغ *</span>
         <div class="btn-row"><input name="amount" type="text" inputmode="decimal" autocomplete="off" data-money min="0.01" max="${owed}" required style="flex:1">
         <button type="button" class="btn sm" id="pay-all">المبلغ كاملاً</button></div></label>
@@ -124,6 +156,7 @@ export default async function supplierDetail(root, [id]) {
         ${statCard('إجمالي المشتريات المستلمة', moneyH(data.totals.received))}
         ${statCard('إجمالي المدفوع', moneyH(data.totals.paid))}
       </div>
+      ${s.bank_account ? html`<p class="no-print" style="margin:-6px 0 14px">${bankAccountText(s)}</p>` : ''}
       <div class="card"><div class="table-wrap"><table class="tbl">
         <thead><tr><th>التاريخ</th><th>البيان</th><th class="num">مشتريات (له)</th><th class="num">دفعات (منا)</th><th class="num">الرصيد</th><th class="no-print"></th></tr></thead>
         <tbody>${data.entries.length
